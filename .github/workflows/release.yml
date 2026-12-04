@@ -107,6 +107,7 @@ jobs:
           Copy-Item -LiteralPath $installers[0].FullName -Destination (Join-Path $output.FullName "ACT-Voice_${version}_windows-x64-setup.exe")
 
       - name: Build universal macOS installer
+        id: macos_bundle
         if: runner.os == 'macOS'
         shell: bash
         env:
@@ -129,19 +130,28 @@ jobs:
           fi
           rustup target add aarch64-apple-darwin x86_64-apple-darwin
           npm run tauri -- build --ci --target universal-apple-darwin --bundles dmg
-          bundle='src-tauri/target/universal-apple-darwin/release/bundle'
-          app="$bundle/macos/ACT Voice.app"
-          binary=$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$app/Contents/Info.plist")
-          lipo "$app/Contents/MacOS/$binary" -verify_arch arm64 x86_64
-          codesign --verify --strict --verbose=2 "$app"
-          set -- "$bundle"/dmg/*.dmg
+          set -- src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
           test "$#" -eq 1
           test -f "$1"
-          hdiutil verify "$1"
           mkdir -p "$RUNNER_TEMP/act-voice-release"
           cp "$1" "$RUNNER_TEMP/act-voice-release/ACT-Voice_${RELEASE_TAG#v}_macos-universal.dmg"
 
+      - name: Verify the app inside the macOS disk image
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          image="$RUNNER_TEMP/act-voice-release/ACT-Voice_${RELEASE_TAG#v}_macos-universal.dmg"
+          hdiutil verify "$image"
+          mount=$(mktemp -d)
+          trap 'hdiutil detach "$mount" >/dev/null 2>&1 || true; rmdir "$mount" 2>/dev/null || true' EXIT
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$image"
+          app="$mount/ACT Voice.app"
+          binary=$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$app/Contents/Info.plist")
+          lipo "$app/Contents/MacOS/$binary" -verify_arch arm64 x86_64
+          codesign --verify --strict --verbose=2 "$app"
+
       - uses: actions/upload-artifact@v6
+        if: success() || steps.macos_bundle.outcome == 'success'
         with:
           name: ${{ matrix.platform }}
           path: ${{ runner.temp }}/act-voice-release/*
