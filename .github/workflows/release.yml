@@ -14,7 +14,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-refs/tags/${{ inputs.tag || github.ref_name }}
+  group: act-voice-release-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 env:
@@ -44,7 +44,7 @@ jobs:
         include:
           - runner: windows-2025
             platform: windows-x64
-          - runner: macos-15
+          - runner: macos-15-intel
             platform: macos-universal
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
@@ -168,5 +168,10 @@ jobs:
           windows="ACT-Voice_${version}_windows-x64-setup.exe"
           macos="ACT-Voice_${version}_macos-universal.dmg"
           sha256sum "$windows" "$macos" > SHA256SUMS.txt
+          if assets=$(gh release view "$RELEASE_TAG" --json assets); then
+            jq -e --arg windows "$windows" --arg macos "$macos" \
+              '([.assets[].name] | sort) == ([$windows, $macos, "SHA256SUMS.txt"] | sort)' <<< "$assets"
+            exit
+          fi
           gh release create "$RELEASE_TAG" "$windows" "$macos" SHA256SUMS.txt \
             --verify-tag --title "ACT Voice $version" --notes "Bản cài Windows x64 và macOS Universal (Intel + Apple Silicon). Xem README để biết cách cài đặt. Bản phát hành dành cho sử dụng cá nhân, phi thương mại."
