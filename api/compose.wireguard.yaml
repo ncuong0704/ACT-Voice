@@ -1,0 +1,7 @@
+services:
+  api:
+    ports:
+      - target: 8787
+        published: "${OMNIVOICE_PORT:-8787}"
+        host_ip: "${OMNIVOICE_WIREGUARD_IP:?Set the GPU host WireGuard address}"
+        protocol: tcp

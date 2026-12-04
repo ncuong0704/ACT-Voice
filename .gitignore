@@ -1,0 +1,16 @@
+node_modules/
+dist/
+target/
+.venv/
+__pycache__/
+.pytest_cache/
+*.py[cod]
+.env
+.env.*
+!.env.example
+api/data/
+api/.data/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+release/

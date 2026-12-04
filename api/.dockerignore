@@ -1,0 +1,7 @@
+*
+!Dockerfile
+!requirements.txt
+!requirements-gpu.txt
+!voice_api/
+!voice_api/**
+voice_api/**/__pycache__/

@@ -1,0 +1,28 @@
+name: omnivoice-api
+
+services:
+  api:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${OMNIVOICE_PORT:-8787}:8787"
+    environment:
+      USE_HUB_KERNELS: "NO"
+      OMNIVOICE_API_TOKEN: ${OMNIVOICE_API_TOKEN:?export OMNIVOICE_API_TOKEN before starting}
+      OMNIVOICE_QUEUE_LIMIT: ${OMNIVOICE_QUEUE_LIMIT:-8}
+      OMNIVOICE_RETENTION_SECONDS: ${OMNIVOICE_RETENTION_SECONDS:-900}
+    volumes:
+      - jobs:/data
+      - models:/models
+    stop_grace_period: 2m
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["1"]
+              capabilities: [gpu]
+
+volumes:
+  jobs:
+  models:

@@ -1,0 +1,4 @@
+omnivoice==0.2.1
+torch==2.8.0+cu126
+torchaudio==2.8.0+cu126
+transformers==5.26.0

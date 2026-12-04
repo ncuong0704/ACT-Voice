@@ -1,0 +1,159 @@
+name: ACT Voice release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  api:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: api
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements-test.txt
+      - run: python -m pytest -q
+
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            platform: windows-x64
+          - runner: macos-15
+            platform: macos-universal
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - name: Check release version
+        shell: bash
+        run: node -e 'const v = require("./src-tauri/tauri.conf.json").version; if (process.env.GITHUB_REF_NAME !== `v${v}` || v !== require("./package.json").version) process.exit(1)'
+      - run: rustup update stable --no-self-update
+      - run: rustup default stable
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - name: Test desktop storage and API client
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml -- --test-threads=1
+
+      - name: Build Windows installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          $version = $env:GITHUB_REF_NAME.TrimStart('v')
+          $bundleArgs = @('build', '--ci', '--bundles', 'nsis')
+          if ($env:WINDOWS_CERTIFICATE) {
+            $pfx = Join-Path $env:RUNNER_TEMP 'act-voice.pfx'
+            [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE))
+            try {
+              $password = ConvertTo-SecureString $env:WINDOWS_CERTIFICATE_PASSWORD -AsPlainText -Force
+              $certificate = Import-PfxCertificate -FilePath $pfx -CertStoreLocation Cert:\CurrentUser\My -Password $password |
+                Where-Object HasPrivateKey | Select-Object -First 1
+              if (!$certificate) { throw 'Missing code-signing private key' }
+              $config = Join-Path $env:RUNNER_TEMP 'act-voice-signing.json'
+              @{ bundle = @{ windows = @{ certificateThumbprint = $certificate.Thumbprint; digestAlgorithm = 'sha256'; timestampUrl = 'http://timestamp.digicert.com' } } } |
+                ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8 $config
+              $bundleArgs += @('--config', $config)
+            } finally {
+              Remove-Item -LiteralPath $pfx
+            }
+          }
+          npm run tauri -- @bundleArgs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $installers = @(Get-ChildItem 'src-tauri/target/release/bundle/nsis/*.exe')
+          if ($installers.Count -ne 1) { throw 'Expected one Windows installer' }
+          if ($env:WINDOWS_CERTIFICATE -and (Get-AuthenticodeSignature -LiteralPath $installers[0].FullName).Status -ne 'Valid') {
+            throw 'Windows installer signature verification failed'
+          }
+          $output = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'act-voice-release')
+          Copy-Item -LiteralPath $installers[0].FullName -Destination (Join-Path $output.FullName "ACT-Voice_${version}_windows-x64-setup.exe")
+
+      - name: Build universal macOS installer
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY || '-' }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          for variable in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+            if [[ -z ${!variable} ]]; then unset "$variable"; fi
+          done
+          if [[ $APPLE_SIGNING_IDENTITY == '-' ]]; then
+            if [[ -n ${APPLE_CERTIFICATE:-} ]]; then
+              echo 'Set APPLE_SIGNING_IDENTITY for the configured Developer ID certificate' >&2
+              exit 1
+            fi
+            unset APPLE_CERTIFICATE_PASSWORD APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
+          fi
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          npm run tauri -- build --ci --target universal-apple-darwin --bundles dmg
+          bundle='src-tauri/target/universal-apple-darwin/release/bundle'
+          app="$bundle/macos/ACT Voice.app"
+          binary=$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$app/Contents/Info.plist")
+          lipo -verify_arch arm64 x86_64 "$app/Contents/MacOS/$binary"
+          codesign --verify --strict --verbose=2 "$app"
+          set -- "$bundle"/dmg/*.dmg
+          test "$#" -eq 1
+          test -f "$1"
+          hdiutil verify "$1"
+          mkdir -p "$RUNNER_TEMP/act-voice-release"
+          cp "$1" "$RUNNER_TEMP/act-voice-release/ACT-Voice_${GITHUB_REF_NAME#v}_macos-universal.dmg"
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: ${{ matrix.platform }}
+          path: ${{ runner.temp }}/act-voice-release/*
+          if-no-files-found: error
+
+  publish:
+    needs: [api, desktop]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          path: installers
+          merge-multiple: true
+      - name: Publish GitHub Release
+        working-directory: installers
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          windows="ACT-Voice_${version}_windows-x64-setup.exe"
+          macos="ACT-Voice_${version}_macos-universal.dmg"
+          sha256sum "$windows" "$macos" > SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" "$windows" "$macos" SHA256SUMS.txt \
+            --verify-tag --title "ACT Voice $version" --notes "Bản cài Windows x64 và macOS Universal (Intel + Apple Silicon). Xem README để biết cách cài đặt. Bản phát hành dành cho sử dụng cá nhân, phi thương mại."
