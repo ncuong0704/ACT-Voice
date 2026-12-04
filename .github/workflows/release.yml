@@ -3,13 +3,22 @@ name: ACT Voice release
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag, for example v0.2.0
+        type: string
+        required: true
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-refs/tags/${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
+
+env:
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
 
 jobs:
   api:
@@ -20,6 +29,8 @@ jobs:
         working-directory: api
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
@@ -42,6 +53,8 @@ jobs:
         working-directory: desktop
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
       - uses: actions/setup-node@v6
         with:
           node-version: 22
@@ -49,7 +62,7 @@ jobs:
           cache-dependency-path: desktop/package-lock.json
       - name: Check release version
         shell: bash
-        run: node -e 'const v = require("./src-tauri/tauri.conf.json").version; if (process.env.GITHUB_REF_NAME !== `v${v}` || v !== require("./package.json").version) process.exit(1)'
+        run: node -e 'const v = require("./src-tauri/tauri.conf.json").version; if (process.env.RELEASE_TAG !== `v${v}` || v !== require("./package.json").version) process.exit(1)'
       - run: rustup update stable --no-self-update
       - run: rustup default stable
       - run: npm ci
@@ -65,7 +78,7 @@ jobs:
           WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
           WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
         run: |
-          $version = $env:GITHUB_REF_NAME.TrimStart('v')
+          $version = $env:RELEASE_TAG.TrimStart('v')
           $bundleArgs = @('build', '--ci', '--bundles', 'nsis')
           if ($env:WINDOWS_CERTIFICATE) {
             $pfx = Join-Path $env:RUNNER_TEMP 'act-voice.pfx'
@@ -126,7 +139,7 @@ jobs:
           test -f "$1"
           hdiutil verify "$1"
           mkdir -p "$RUNNER_TEMP/act-voice-release"
-          cp "$1" "$RUNNER_TEMP/act-voice-release/ACT-Voice_${GITHUB_REF_NAME#v}_macos-universal.dmg"
+          cp "$1" "$RUNNER_TEMP/act-voice-release/ACT-Voice_${RELEASE_TAG#v}_macos-universal.dmg"
 
       - uses: actions/upload-artifact@v6
         with:
@@ -151,9 +164,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          version=${GITHUB_REF_NAME#v}
+          version=${RELEASE_TAG#v}
           windows="ACT-Voice_${version}_windows-x64-setup.exe"
           macos="ACT-Voice_${version}_macos-universal.dmg"
           sha256sum "$windows" "$macos" > SHA256SUMS.txt
-          gh release create "$GITHUB_REF_NAME" "$windows" "$macos" SHA256SUMS.txt \
+          gh release create "$RELEASE_TAG" "$windows" "$macos" SHA256SUMS.txt \
             --verify-tag --title "ACT Voice $version" --notes "Bản cài Windows x64 và macOS Universal (Intel + Apple Silicon). Xem README để biết cách cài đặt. Bản phát hành dành cho sử dụng cá nhân, phi thương mại."
