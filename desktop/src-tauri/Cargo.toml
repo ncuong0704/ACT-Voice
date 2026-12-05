@@ -1,6 +1,6 @@
 [package]
 name = "ai-voice-editor"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 
 [lib]
@@ -20,6 +20,7 @@ roxmltree = "0.21"
 rusqlite = { version = "0.41", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+symphonia = { version = "0.6", default-features = false, features = ["aac", "alac", "flac", "isomp4", "mp3"] }
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 tempfile = "3"

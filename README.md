@@ -6,7 +6,7 @@
 
 1. Trên trang **Cài đặt hệ thống → API Key** của RAG Chatbot, bật quyền **Tổng hợp giọng nói OmniVoice** (`audio:speech`) cho cả dự án và khóa. Dán Base URL HTTPS kết thúc bằng `/api/v1` và khóa vào **Kết nối API** của ACT Voice. Bấm **Kiểm tra kết nối** để xem dự án API của khóa, rồi bấm **Lưu cài đặt** để áp dụng. Xem [hợp đồng tích hợp](API-INTEGRATION.md).
 2. Tạo project trong một thư mục bạn chọn hoặc mở thư mục chứa `project.sqlite3`.
-3. Trong **Kịch bản**, thêm nhân vật từ WAV PCM tối đa 5 MiB và 15 giây. Nên dùng đoạn nói rõ 3–10 giây mà bạn có quyền sử dụng, cùng bản chép lời khớp với WAV.
+3. Trong **Kịch bản**, thêm nhân vật từ tệp WAV PCM, MP3, M4A (AAC hoặc ALAC) hay FLAC tối đa 5 MiB và 15 giây. Nên dùng đoạn nói rõ 3–10 giây mà bạn có quyền sử dụng, cùng bản chép lời khớp với giọng mẫu.
 4. Dùng **Thêm đoạn** để chia kịch bản và gán nhân vật cho từng đoạn, hoặc chọn giọng mặc định. Mỗi đoạn được gửi tối đa 2.000 ký tự.
 5. Chọn **Tạo giọng** trên từng đoạn hoặc **Tạo giọng hàng loạt**. Theo dõi trạng thái, thử lại yêu cầu lỗi và nghe hoặc chọn bản thu trong lịch sử. Mỗi lần thành công lưu một WAV riêng.
 6. Trong **Chi tiết đoạn**, chèn thẻ biểu cảm, chèn khoảng nghỉ hoặc bọc phần văn bản đang chọn bằng thẻ nhịp đọc. Dùng **Nghe** để kiểm tra bản thu. App tự lưu kịch bản và ghi WAV vào thư mục `versions`, với tên như `Đoạn 1 - Trích lời đọc - mã.wav`. Số trong tên theo thứ tự đoạn trong dự án. Dùng **Xoá** trên đoạn để xoá cả đoạn hoặc dùng **Xoá** trong lịch sử để xoá riêng một bản thu.
@@ -20,6 +20,8 @@ Khóa API được lưu trong Windows Credential Manager hoặc macOS Keychain. 
 ## Bộ cài
 
 Tải bản mới tại [GitHub Releases](https://github.com/ncuong0704/ACT-Voice/releases). Dùng tệp `.exe` trên Windows x64 hoặc tệp `.dmg` trên macOS 13.3 trở lên (Intel và Apple Silicon). Đối chiếu tệp tải về với `SHA256SUMS.txt` của release. Mở lại thư mục dự án cũ có `project.sqlite3` sau khi cài.
+
+Bộ giải mã audio Symphonia 0.6.1 được phân phối theo [MPL 2.0](https://www.mozilla.org/MPL/2.0/). Có thể tải [mã nguồn Symphonia 0.6.1](https://github.com/pdeljanov/Symphonia/archive/ee35874b571a35a9a6e15d3bc9a3aaf8f11fbeee.tar.gz) từ kho của nhà phát triển.
 
 Trên Windows, ACT Voice có thể xuất hiện bên cạnh bản AI Voice Editor cũ. Khi gỡ bản cũ, bỏ chọn **Delete application data** để giữ cấu hình chung.
 

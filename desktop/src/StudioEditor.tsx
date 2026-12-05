@@ -1,4 +1,4 @@
-import { AudioLines, ChevronDown, ChevronUp, CircleAlert, FileText, Headphones, Mic, Plus, Redo2, RefreshCw, SlidersHorizontal, Undo2, Upload, WandSparkles } from "lucide-react";
+import { AudioLines, ChevronDown, ChevronUp, CircleAlert, Download, FileText, Headphones, Mic, Plus, Redo2, RefreshCw, SlidersHorizontal, Undo2, Upload, WandSparkles } from "lucide-react";
 import { useRef, useState } from "react";
 import { Modal } from "./Dialogs";
 import { isActive, statuses } from "./History";
@@ -47,6 +47,8 @@ type Props = {
   deleteBlock: (id: string) => Promise<boolean>;
   deleteAllBlocks: () => Promise<boolean>;
   deleteRecording: (id: string) => Promise<boolean>;
+  deleteRecordingHistory: () => Promise<boolean>;
+  exportAudio: (versionIds: string[]) => Promise<string | null | undefined>;
   refresh: () => void;
   generate: (ids: string[], settings: CloneSettings | null) => void;
   retry: (id: string) => void;
@@ -91,6 +93,7 @@ export function StudioEditor(props: Props) {
   const [validateVoice, setValidateVoice] = useState(false);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
   const [batch, setBatch] = useState(false);
+  const [exportedAudio, setExportedAudio] = useState<string>();
   const undo = useRef<Script[]>([]);
   const redo = useRef<Script[]>([]);
   const textInput = useRef(new Map<string, HTMLTextAreaElement>());
@@ -108,8 +111,8 @@ export function StudioEditor(props: Props) {
   const workingJobs = jobs.some(isActive);
   const missingVoiceField = voiceDraft && (
     !voiceDraft.name.trim() ? "Nhập tên nhân vật." :
-    !voiceDraft.referenceId ? "Chọn tệp WAV mẫu cho nhân vật." :
-    !voiceDraft.transcript.trim() ? "Nhập lời thoại khớp với tệp WAV mẫu." : ""
+    !voiceDraft.referenceId ? "Chọn tệp giọng mẫu cho nhân vật." :
+    !voiceDraft.transcript.trim() ? "Nhập lời thoại khớp với giọng mẫu." : ""
   );
 
   function generate(ids: string[]) {
@@ -136,6 +139,17 @@ export function StudioEditor(props: Props) {
     if (!previous) return;
     to.push(scriptOf(studio));
     update({ ...studio, ...previous });
+  }
+
+  function clearScriptHistory() {
+    undo.current = [];
+    redo.current = [];
+  }
+
+  async function exportAudio() {
+    setExportedAudio(undefined);
+    const path = await props.exportAudio(playableIds);
+    if (path) setExportedAudio(path);
   }
 
   async function importWord() {
@@ -188,11 +202,21 @@ export function StudioEditor(props: Props) {
         const removal = block ? props.deleteBlock(block.id) : props.deleteAllBlocks();
         void removal.then((deleted) => {
           if (!deleted) return;
-          undo.current = [];
-          redo.current = [];
+          clearScriptHistory();
           if (!block || selectedId === block.id) select("");
         });
       },
+    });
+  }
+
+  function confirmDeleteRecordingHistory() {
+    setConfirmation({
+      title: "Xoá lịch sử bản thu",
+      body: `Toàn bộ ${versions.length} bản thu WAV trong dự án sẽ bị xoá vĩnh viễn. Bạn có thể tạo giọng lại từ kịch bản hiện tại.`,
+      action: "Xoá lịch sử bản thu",
+      apply: () => void props.deleteRecordingHistory().then((deleted) => {
+        if (deleted) clearScriptHistory();
+      }),
     });
   }
 
@@ -238,11 +262,16 @@ export function StudioEditor(props: Props) {
         <div className="studio-actions">
           <button type="button" className="button" disabled={!sequence && (busy || !playableIds.length)}
             onClick={sequence ? sequence.stop : () => props.playAll(playableIds)}><Headphones size={16} />{sequence ? "Dừng nghe" : "Nghe tất cả"}</button>
+          <button type="button" className="button" disabled={busy || !playableIds.length}
+            title="Gộp các bản thu đang dùng theo thứ tự đoạn thoại" onClick={exportAudio}><Download size={16} />Xuất audio</button>
+          <button type="button" className="button delete-block" disabled={busy || !versions.length}
+            onClick={confirmDeleteRecordingHistory}>Xoá lịch sử bản thu</button>
           <button type="button" className="button primary" disabled={busy || !connected || !ready.length} onClick={() => setBatch(true)}><WandSparkles size={16} />Tạo giọng hàng loạt</button>
         </div>
         {sequence && <audio key={sequence.playback?.url} controls autoPlay src={sequence.playback?.url}
           aria-label="Trình phát kịch bản" onEnded={sequence.next} onError={sequence.fail} />}
       </div>
+      {exportedAudio && <p className="feedback success studio-notice" role="status">Đã xuất audio · {exportedAudio}</p>}
       {!connected && <p className="feedback studio-notice">Thiết lập kết nối API để tạo giọng từ kịch bản.</p>}
       <CloneOptions value={cloneSettings} update={setCloneSettings} supported={props.cloneOptionsSupported} busy={busy} />
       <div className={`studio-columns ${showVoices ? "with-voices" : ""} ${showInspector ? "with-inspector" : ""}`}>
@@ -359,7 +388,7 @@ export function StudioEditor(props: Props) {
                   inlineAudio={!active} props={props} remove={() => setConfirmation({
                     title: "Xoá bản thu", body: "Tệp WAV của bản thu này sẽ bị xoá vĩnh viễn khỏi dự án.", action: "Xoá",
                     apply: () => void props.deleteRecording(version.id).then((deleted) => {
-                      if (deleted) { undo.current = []; redo.current = []; }
+                      if (deleted) clearScriptHistory();
                     }),
                   })} activate={active ? undefined : () => setConfirmation({
                     title: "Dùng bản thu này", body: "App sẽ phát bản thu này khi bạn bấm Nghe ở đoạn thoại.", action: "Dùng bản thu",
@@ -411,11 +440,11 @@ export function StudioEditor(props: Props) {
       }}>
         <label className="studio-field">Tên nhân vật<input required maxLength={80} disabled={busy} value={voiceDraft.name} onChange={(event) => setVoiceDraft({ ...voiceDraft, name: event.target.value })} /></label>
         <div className="studio-field"><span>Giọng mẫu</span>
-          <span className="quiet">{voiceDraft.referenceName || "WAV PCM · tối đa 5 MiB / 15 giây"}</span>
+          <span className="quiet">{voiceDraft.referenceName || "WAV, MP3, M4A, FLAC · tối đa 5 MiB / 15 giây"}</span>
           <button type="button" className="button" disabled={busy} onClick={async () => {
             const file = await props.chooseReference();
             if (file) setVoiceDraft({ ...voiceDraft, referenceId: file[0], referenceName: file[1] });
-          }}>{voiceDraft.referenceName ? "Đổi WAV" : "Chọn WAV"}</button>
+          }}>{voiceDraft.referenceName ? "Đổi tệp audio" : "Chọn tệp audio"}</button>
         </div>
         <label className="studio-field">Lời thoại mẫu<textarea rows={3} maxLength={1000} required disabled={busy} value={voiceDraft.transcript} onChange={(event) => setVoiceDraft({ ...voiceDraft, transcript: event.target.value })} /></label>
         {validateVoice && missingVoiceField ? <p className="feedback error" role="alert">{missingVoiceField}</p> :

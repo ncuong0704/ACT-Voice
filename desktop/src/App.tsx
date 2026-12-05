@@ -193,8 +193,8 @@ export default function App() {
   const generationHint = !project ? "Tạo hoặc mở dự án để bắt đầu." :
     active ? "Dự án đang xử lý một yêu cầu." :
     !hasConnection ? "Thiết lập kết nối API để tạo giọng nói." :
-    !project.referenceName ? "Chọn tệp WAV mẫu để tiếp tục." :
-    !transcript.trim() ? "Nhập lời thoại có trong tệp WAV mẫu." :
+    !project.referenceName ? "Chọn tệp giọng mẫu để tiếp tục." :
+    !transcript.trim() ? "Nhập lời thoại có trong giọng mẫu." :
     !text.trim() ? "Nhập nội dung cần đọc." :
     scriptLength > scriptLimit || transcriptLength > transcriptLimit ? "Rút gọn phần văn bản vượt giới hạn." : "";
 
@@ -374,6 +374,8 @@ export default function App() {
           deleteBlock={(blockId) => deleteFromProject("delete_block", { blockId })}
           deleteAllBlocks={() => deleteFromProject("delete_all_blocks")}
           deleteRecording={(versionId) => deleteFromProject("delete_recording", { versionId })}
+          deleteRecordingHistory={() => deleteFromProject("delete_recording_history")}
+          exportAudio={(versionIds) => run(() => invoke<string | null>("export_audio", { versionIds }))}
           refresh={() => void poll()}
           generate={(blockIds, cloneSettings) => void run(async () => {
             const revision = await saveStudio();
@@ -411,12 +413,12 @@ export default function App() {
             <div className="reference-body">
               <div className="reference-file">
                 <span className="file-icon"><FileAudio size={21} /></span>
-                <div><p title={project?.referenceName ?? undefined}>{project?.referenceName ?? "Chưa chọn tệp mẫu"}</p><span>WAV · tối đa 5 MiB / 15 giây</span></div>
+                <div><p title={project?.referenceName ?? undefined}>{project?.referenceName ?? "Chưa chọn tệp mẫu"}</p><span>WAV, MP3, M4A, FLAC · tối đa 5 MiB / 15 giây</span></div>
               </div>
               <button type="button" className="button upload" disabled={!project || busy || transcriptLength > transcriptLimit} onClick={() => void run(async () => {
                 const next = await invoke<Project | null>("choose_reference", { transcript });
                 if (next) setProject(next);
-              })}><Upload size={16} />{project?.referenceName ? "Đổi WAV" : "Chọn WAV"}</button>
+              })}><Upload size={16} />{project?.referenceName ? "Đổi tệp audio" : "Chọn tệp audio"}</button>
               <div className="transcript-label">
                 <label htmlFor="transcript-field" className="field-label">Lời thoại mẫu</label>
                 <span className={`character-count ${transcriptLength > transcriptLimit ? "over-limit" : ""}`} id="transcript-count">{transcriptLength} / {transcriptLimit}</span>

@@ -13,12 +13,14 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use crate::{
+    audio::{decode_reference, REFERENCE_FORMATS},
     studio::{self, Studio, LEGACY_BLOCK, LEGACY_VOICE},
     Result,
 };
 
 const DATABASE: &str = "project.sqlite3";
 const MAX_REFERENCE_BYTES: usize = 5 * 1024 * 1024;
+const MAX_REFERENCE_SECONDS: u32 = 15;
 pub const MAX_RESULT_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Clone)]
@@ -38,12 +40,22 @@ impl StagedReference {
         let audio = read_limited(
             source,
             MAX_REFERENCE_BYTES,
-            "Reference WAV must be 5 MiB or less.",
+            "Tệp giọng mẫu phải có dung lượng tối đa 5 MiB.",
         )?;
-        verify_wav(&audio, Some(15))?;
+        let extension = source
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let audio = if extension != "wav" && REFERENCE_FORMATS.contains(&extension.as_str()) {
+            decode_reference(audio, &extension, MAX_REFERENCE_SECONDS, MAX_REFERENCE_BYTES)?
+        } else {
+            audio
+        };
+        verify_wav(&audio, Some(MAX_REFERENCE_SECONDS))?;
         let name = source
             .file_name()
-            .ok_or("Choose a WAV file.")?
+            .ok_or("Chọn tệp giọng mẫu.")?
             .to_string_lossy()
             .into_owned();
         Ok(Self {
@@ -242,7 +254,8 @@ impl Store {
         let jobs = transaction
             .prepare(
                 "SELECT jobs.id, status, error, created_at, COALESCE(studio_jobs.block_id, ?1), studio_jobs.voice_name
-                 FROM jobs LEFT JOIN studio_jobs ON studio_jobs.id = jobs.id ORDER BY jobs.rowid DESC",
+                 FROM jobs LEFT JOIN studio_jobs ON studio_jobs.id = jobs.id
+                 WHERE jobs.status <> 'retried' ORDER BY jobs.rowid DESC",
             )?
             .query_map([LEGACY_BLOCK], |row| {
                 Ok(Job {
@@ -348,7 +361,7 @@ impl Store {
                     .checked_path(&self.audio_path("references", &voice.reference_id)?)
                     .is_ok_and(|path| path.is_file())
             {
-                return Err("Không tìm thấy WAV mẫu. Hãy chọn lại tệp WAV.".into());
+                return Err("Không tìm thấy giọng mẫu. Hãy chọn lại tệp audio.".into());
             }
         }
         let staged = reference
@@ -424,19 +437,30 @@ impl Store {
         Ok(studio.revision + 1)
     }
 
-    pub fn delete_recording(&self, mut studio: Studio, id: &str) -> Result<()> {
+    pub fn delete_recording(&self, studio: Studio, id: &str) -> Result<()> {
+        self.delete_recordings(studio, Some(id))
+    }
+
+    pub fn delete_recording_history(&self, studio: Studio) -> Result<()> {
+        self.delete_recordings(studio, None)
+    }
+
+    fn delete_recordings(&self, mut studio: Studio, id: Option<&str>) -> Result<()> {
         let mut connection = self.connection()?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let exists: bool = transaction.query_row(
-            "SELECT EXISTS(SELECT 1 FROM versions WHERE id = ?)",
-            [id],
-            |row| row.get(0),
-        )?;
-        if !exists {
+        let ids = transaction
+            .prepare("SELECT id FROM versions WHERE ?1 IS NULL OR id = ?1")?
+            .query_map([id], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<HashSet<_>>>()?;
+        if ids.is_empty() {
             return Err("Bản thu không còn trong dự án.".into());
         }
         for block in &mut studio.blocks {
-            if block.active_version_id.as_deref() == Some(id) {
+            if block
+                .active_version_id
+                .as_ref()
+                .is_some_and(|id| ids.contains(id))
+            {
                 block.active_version_id = None;
             }
         }
@@ -446,11 +470,16 @@ impl Store {
             .and_then(serde_json::Value::as_array_mut)
         {
             clips.retain(|clip| {
-                clip.get("versionId").and_then(serde_json::Value::as_str) != Some(id)
+                !clip
+                    .get("versionId")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|id| ids.contains(id))
             });
         }
         studio.save(&transaction)?;
-        mark_recording_deleted(&transaction, id)?;
+        for id in ids {
+            mark_recording_deleted(&transaction, &id)?;
+        }
         transaction.commit()?;
         let _ = self.clean_deleted_audio();
         Ok(())
@@ -670,6 +699,7 @@ impl Store {
              SELECT ?1, settings FROM job_clone_settings WHERE id = ?2",
             params![new_id, id],
         )?;
+        transaction.execute("UPDATE jobs SET status = 'retried' WHERE id = ?", [id])?;
         transaction.commit()?;
         Ok(())
     }
@@ -739,7 +769,7 @@ impl Store {
             MAX_REFERENCE_BYTES,
             "Reference WAV must be 5 MiB or less.",
         )?;
-        verify_wav(&audio, Some(15))?;
+        verify_wav(&audio, Some(MAX_REFERENCE_SECONDS))?;
         Ok(audio)
     }
 
@@ -829,6 +859,13 @@ impl Store {
     pub fn play_version(&self, id: &str) -> Result<Vec<u8>> {
         let path = self.version_file(id)?;
         read_limited(&path, MAX_RESULT_BYTES, "Generated WAV is too large.")
+    }
+
+    pub fn export_audio(&self, ids: &[String], destination: &Path) -> Result<()> {
+        if ids.is_empty() {
+            return Err("Chưa có bản thu để xuất.".into());
+        }
+        crate::audio::export_wav(destination, ids.iter().map(|id| self.version_file(id)))
     }
 
     pub fn version_file(&self, id: &str) -> Result<PathBuf> {

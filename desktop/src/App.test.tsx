@@ -129,6 +129,40 @@ test("stopping playback while loading prevents audio from starting later", async
   expect(screen.queryByLabelText("Trình phát kịch bản")).toBeNull();
 });
 
+test("exports the recordings in use in dialogue order", async () => {
+  start(scriptWithRecordings(), {
+    export_audio: () => "C:\\Audio\\Kịch bản.wav",
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "Xuất audio" }));
+  expect(await screen.findByText(/Đã xuất audio.*Kịch bản\.wav/)).toBeTruthy();
+  expect(native).toHaveBeenCalledWith("export_audio", { versionIds: ["rec-a", "rec-d"] });
+});
+
+test("clears recording history across the project only after confirmation", async () => {
+  const initial = scriptWithRecordings();
+  start(initial, {
+    delete_recording_history: () => ({ ...initial, versions: [], studio: {
+      ...initial.studio, revision: 1,
+      blocks: initial.studio.blocks.map((block) => ({ ...block, activeVersionId: null })),
+    } }),
+  });
+  const details = await screen.findByRole("button", { name: /^Chi tiết đoạn$/ });
+  fireEvent.click(details);
+  expect(screen.queryByRole("complementary", { name: "Chi tiết đoạn thoại" })).toBeNull();
+  const clear = await screen.findByRole("button", { name: "Xoá lịch sử bản thu" });
+  fireEvent.click(clear);
+  let dialog = screen.getByRole("dialog", { name: "Xoá lịch sử bản thu" });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Hủy" }));
+  expect(native.mock.calls.some(([command]) => command === "delete_recording_history")).toBe(false);
+  fireEvent.click(clear);
+  dialog = screen.getByRole("dialog", { name: "Xoá lịch sử bản thu" });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Xoá lịch sử bản thu" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Xuất audio" })).toHaveProperty("disabled", true));
+  fireEvent.click(details);
+  expect(await screen.findByText("Chưa có bản thu cho đoạn này.")).toBeTruthy();
+  expect(screen.getByRole("textbox", { name: "Đoạn 4" })).toHaveProperty("value", "d");
+});
+
 test("saves a new character directly and keeps the form available if saving fails", async () => {
   const studio: Studio = {
     revision: 0, voices: [], defaultVoiceId: null, blocks: [],
@@ -137,7 +171,7 @@ test("saves a new character directly and keeps the form available if saving fail
   let attempts = 0;
   let saved: Studio | undefined;
   start({ ...project, studio }, {
-    choose_studio_reference: () => ["reference-id", "nhan-vat.wav"],
+    choose_studio_reference: () => ["reference-id", "nhan-vat.mp3"],
     save_studio: ({ studio }: { studio: Studio }) => {
       if (++attempts === 1) throw new Error("Không thể ghi dự án.");
       saved = { ...studio, revision: 1 };
@@ -150,9 +184,9 @@ test("saves a new character directly and keeps the form available if saving fail
   fireEvent.click(within(dialog).getByRole("button", { name: "Lưu nhân vật" }));
   expect(within(dialog).getByRole("alert")).toHaveProperty("textContent", "Nhập tên nhân vật.");
   fireEvent.change(within(dialog).getByLabelText("Tên nhân vật"), { target: { value: "Người kể mới" } });
-  fireEvent.click(within(dialog).getByRole("button", { name: "Chọn WAV" }));
-  await within(dialog).findByText("nhan-vat.wav");
-  expect(within(dialog).getByRole("alert")).toHaveProperty("textContent", "Nhập lời thoại khớp với tệp WAV mẫu.");
+  fireEvent.click(within(dialog).getByRole("button", { name: "Chọn tệp audio" }));
+  await within(dialog).findByText("nhan-vat.mp3");
+  expect(within(dialog).getByRole("alert")).toHaveProperty("textContent", "Nhập lời thoại khớp với giọng mẫu.");
   fireEvent.change(within(dialog).getByLabelText("Lời thoại mẫu"), { target: { value: "Xin chào" } });
   fireEvent.click(within(dialog).getByRole("button", { name: "Lưu nhân vật" }));
   expect(await within(dialog).findByRole("alert")).toHaveProperty("textContent", "Không thể ghi dự án.");
@@ -163,7 +197,7 @@ test("saves a new character directly and keeps the form available if saving fail
   expect(saved?.defaultVoiceId).toBe(saved?.voices[0].id);
   fireEvent.click(screen.getByRole("button", { name: "Mở dự án" }));
   await waitFor(() => expect(native.mock.calls.some(([command]) => command === "open_project")).toBe(true));
-  expect(await screen.findByRole("button", { name: /Người kể mới nhan-vat.wav/ })).toBeTruthy();
+  expect(await screen.findByRole("button", { name: /Người kể mới nhan-vat.mp3/ })).toBeTruthy();
 });
 
 test("keeps the selected recording and automatically saves an expressive tag", async () => {
@@ -361,7 +395,7 @@ test("opens a named project through the native folder dialog and edits the refer
   fireEvent.click(within(dialog).getByRole("button", { name: "Chọn thư mục" }));
   expect(await screen.findByRole("heading", { name: "Kịch bản mẫu" })).toBeTruthy();
   fireEvent.change(screen.getByLabelText("Lời thoại mẫu"), { target: { value: "Nội dung mẫu mới" } });
-  fireEvent.click(screen.getByRole("button", { name: "Chọn WAV" }));
+  fireEvent.click(screen.getByRole("button", { name: "Chọn tệp audio" }));
   expect(await screen.findByText("mau.wav")).toBeTruthy();
 });
 

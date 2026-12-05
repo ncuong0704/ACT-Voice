@@ -1,4 +1,5 @@
 mod api;
+mod audio;
 mod project;
 mod settings;
 mod studio;
@@ -183,6 +184,46 @@ fn delete_recording(
 }
 
 #[tauri::command]
+fn delete_recording_history(state: State<'_, Editor>, studio: Studio) -> CommandResult<Project> {
+    let store = state.project()?;
+    command(store.delete_recording_history(studio))?;
+    command(store.project())
+}
+
+#[tauri::command]
+async fn export_audio(
+    app: AppHandle,
+    state: State<'_, Editor>,
+    version_ids: Vec<String>,
+) -> CommandResult<Option<String>> {
+    let store = state.project()?;
+    if version_ids.is_empty() {
+        return Err("Chưa có bản thu để xuất.".into());
+    }
+    let Some(file) = app
+        .dialog()
+        .file()
+        .set_title("Lưu bản thu gộp")
+        .set_file_name("Kich-ban.wav")
+        .add_filter("WAV", &["wav"])
+        .blocking_save_file()
+    else {
+        return Ok(None);
+    };
+    let destination = file.into_path().map_err(|error| error.to_string())?;
+    let destination = if destination
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("wav"))
+    {
+        destination
+    } else {
+        destination.with_extension("wav")
+    };
+    command(store.export_audio(&version_ids, &destination))?;
+    Ok(Some(destination.to_string_lossy().into_owned()))
+}
+
+#[tauri::command]
 async fn choose_studio_reference(
     app: AppHandle,
     state: State<'_, Editor>,
@@ -192,7 +233,7 @@ async fn choose_studio_reference(
         .dialog()
         .file()
         .set_title("Chọn giọng mẫu")
-        .add_filter("WAV", &["wav"])
+        .add_filter("Audio", audio::REFERENCE_FORMATS)
         .blocking_pick_file()
     else {
         return Ok(None);
@@ -229,8 +270,8 @@ async fn choose_reference(
     let Some(file) = app
         .dialog()
         .file()
-        .set_title("Choose a reference WAV")
-        .add_filter("WAV audio", &["wav"])
+        .set_title("Chọn giọng mẫu")
+        .add_filter("Audio", audio::REFERENCE_FORMATS)
         .blocking_pick_file()
     else {
         return Ok(None);
@@ -357,6 +398,8 @@ pub fn run() {
             delete_block,
             delete_all_blocks,
             delete_recording,
+            delete_recording_history,
+            export_audio,
             choose_reference,
             choose_studio_reference,
             discard_studio_reference,

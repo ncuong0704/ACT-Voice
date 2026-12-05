@@ -249,6 +249,102 @@ fn deleting_one_recording_clears_the_active_version_but_keeps_the_block_and_othe
 }
 
 #[test]
+fn clearing_recording_history_removes_audio_and_active_selections_but_keeps_dialogue() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::create(directory.path(), "Clear recordings").unwrap();
+    let source = directory.path().join("voice.wav");
+    fs::write(&source, wav(1)).unwrap();
+    store.set_reference(&source, "Sample").unwrap();
+    store.save_text("Dialogue").unwrap();
+    let recorded = store.enqueue("https://example.com", None).unwrap();
+    let pending = store.enqueue("https://example.com", None).unwrap();
+    store.save_result(&recorded, &wav(1)).unwrap();
+    let path = store.version_file(&recorded).unwrap();
+    let mut studio = store.project().unwrap().studio;
+    studio.blocks[0].text = "Edited dialogue".into();
+    studio.blocks[0].active_version_id = Some(recorded.clone());
+    studio.timeline = json!({"tracks": ["original"], "clips": [{"versionId": recorded}]});
+
+    store.delete_recording_history(studio).unwrap();
+
+    let project = Store::open(store.root().to_path_buf())
+        .unwrap()
+        .project()
+        .unwrap();
+    assert_eq!(project.studio.blocks[0].text, "Edited dialogue");
+    assert!(project.studio.blocks[0].active_version_id.is_none());
+    assert!(project.versions.is_empty());
+    assert!(!path.exists());
+    assert_eq!(
+        project
+            .jobs
+            .iter()
+            .map(|job| job.id.as_str())
+            .collect::<Vec<_>>(),
+        [pending]
+    );
+    assert_eq!(
+        project.studio.timeline,
+        json!({"tracks": ["original"], "clips": []})
+    );
+}
+
+#[test]
+fn exporting_recordings_concatenates_pcm_in_order_and_leaves_no_partial_file_on_failure() {
+    fn wave(rate: u32, channels: u16, samples: &[i16]) -> Vec<u8> {
+        let spec = hound::WavSpec {
+            channels,
+            sample_rate: rate,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut output = Cursor::new(Vec::new());
+        let mut writer = hound::WavWriter::new(&mut output, spec).unwrap();
+        for sample in samples {
+            writer.write_sample(*sample).unwrap();
+        }
+        writer.finalize().unwrap();
+        output.into_inner()
+    }
+
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::create(directory.path(), "Export recordings").unwrap();
+    let source = directory.path().join("voice.wav");
+    fs::write(&source, wav(1)).unwrap();
+    store.set_reference(&source, "Sample").unwrap();
+    store.save_text("Dialogue").unwrap();
+    let first = store.enqueue("https://example.com", None).unwrap();
+    let second = store.enqueue("https://example.com", None).unwrap();
+    store
+        .save_result(&first, &wave(24_000, 1, &[100, 200]))
+        .unwrap();
+    store
+        .save_result(&second, &wave(12_000, 2, &[200, 400, 400, 600]))
+        .unwrap();
+    let destination = directory.path().join("merged.wav");
+    let partial = directory.path().join("partial.wav");
+
+    store
+        .export_audio(&[first.clone(), second.clone()], &destination)
+        .unwrap();
+    let mut merged = hound::WavReader::open(&destination).unwrap();
+    assert_eq!(merged.spec().sample_rate, 24_000);
+    assert_eq!(merged.spec().channels, 1);
+    assert_eq!(
+        merged
+            .samples::<i16>()
+            .collect::<hound::Result<Vec<_>>>()
+            .unwrap(),
+        [100, 200, 300, 400, 500, 500]
+    );
+    assert!(store
+        .export_audio(&[first.clone(), "missing".into()], &partial)
+        .is_err());
+    assert!(!partial.exists());
+    assert!(store.export_audio(&[second], &destination).is_err());
+}
+
+#[test]
 fn an_unconfigured_installation_uses_the_act_gateway() {
     let directory = tempfile::tempdir().unwrap();
     let file = directory.path().join("settings.json");
@@ -292,6 +388,60 @@ fn studio_only_copies_a_new_reference_when_the_character_is_saved() {
     let reopened = Store::open(store.root().to_owned()).unwrap();
     assert!(reopened.play_reference(&orphan).is_err());
     assert_eq!(reopened.play_reference(&reference.id).unwrap(), wav(1));
+}
+
+#[test]
+fn compressed_reference_formats_keep_the_original_name_and_play_as_pcm_wav() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::create(directory.path(), "Compressed references").unwrap();
+    for (name, bytes) in [
+        (
+            "Giọng mẫu.MP3",
+            &include_bytes!("../fixtures/reference/tone.mp3")[..],
+        ),
+        (
+            "Giọng mẫu.m4a",
+            &include_bytes!("../fixtures/reference/tone.m4a")[..],
+        ),
+        (
+            "Giọng mẫu lossless.m4a",
+            &include_bytes!("../fixtures/reference/tone-alac.m4a")[..],
+        ),
+        (
+            "Giọng mẫu.flac",
+            &include_bytes!("../fixtures/reference/tone.flac")[..],
+        ),
+    ] {
+        let source = directory.path().join(name);
+        fs::write(&source, bytes).unwrap();
+        let (id, imported_name) = store.import_reference(&source).unwrap();
+        assert_eq!(imported_name, name);
+        assert_eq!(fs::read(&source).unwrap(), bytes);
+        let mut wav =
+            hound::WavReader::new(Cursor::new(store.play_reference(&id).unwrap())).unwrap();
+        let spec = wav.spec();
+        assert_eq!(spec.sample_format, hound::SampleFormat::Int);
+        assert_eq!(spec.bits_per_sample, 16);
+        assert!((f64::from(wav.duration()) / f64::from(spec.sample_rate) - 0.25).abs() < 0.07);
+        assert!(wav
+            .samples::<i16>()
+            .any(|sample| sample.unwrap().unsigned_abs() > 500));
+    }
+}
+
+#[test]
+fn compressed_reference_rejects_audio_over_fifteen_seconds() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = directory.path().join("Long.flac");
+    fs::write(
+        &source,
+        include_bytes!("../fixtures/reference/too-long.flac"),
+    )
+    .unwrap();
+    let error = crate::project::StagedReference::read(&source)
+        .err()
+        .unwrap();
+    assert!(error.to_string().contains("15 giây"));
 }
 
 #[test]
@@ -408,6 +558,13 @@ fn a_locally_abandoned_job_cannot_publish_a_late_result() {
     assert!(store.pending_jobs().unwrap().is_empty());
     store.retry_job(&id, "https://example.com", None).unwrap();
     assert_eq!(store.pending_jobs().unwrap().len(), 1);
+    assert!(Store::open(store.root().to_path_buf())
+        .unwrap()
+        .project()
+        .unwrap()
+        .jobs
+        .iter()
+        .all(|job| job.id != id));
 }
 
 #[test]
