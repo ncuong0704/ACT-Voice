@@ -1,4 +1,7 @@
-use std::{fs, io::Cursor};
+use std::{
+    fs,
+    io::{Cursor, Write},
+};
 
 use serde_json::json;
 use wiremock::{
@@ -47,6 +50,53 @@ fn body_contains(fragment: impl Into<Vec<u8>>) -> impl Match {
     }
 }
 
+fn word_document(body: &str) -> tempfile::NamedTempFile {
+    let mut file = tempfile::Builder::new().suffix(".docx").tempfile().unwrap();
+    let mut archive = zip::ZipWriter::new(file.as_file_mut());
+    let options = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    archive.start_file("word/document.xml", options).unwrap();
+    write!(archive, r#"<x:document xmlns:x="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><x:body>{body}</x:body></x:document>"#).unwrap();
+    archive.finish().unwrap();
+    file
+}
+
+#[test]
+fn word_import_splits_paragraphs_and_manual_breaks_in_document_order() {
+    let file = word_document(
+        r#"
+        <x:p><x:r><x:t xml:space="preserve">Xin chào </x:t></x:r><x:r><x:t>Việt Nam &amp; ACT</x:t></x:r></x:p>
+        <x:p><x:r><x:t>   </x:t></x:r></x:p>
+        <x:p><x:r><x:t>Dòng A</x:t><x:br/><x:t>Dòng B</x:t><x:cr/><x:t>Dòng C</x:t></x:r></x:p>
+        <x:tbl><x:tr><x:tc><x:p><x:r><x:t>Trong bảng</x:t><x:tab/><x:t>có tab</x:t></x:r></x:p></x:tc></x:tr></x:tbl>
+    "#,
+    );
+    assert_eq!(
+        crate::word::read(file.path()).unwrap(),
+        [
+            "Xin chào Việt Nam & ACT",
+            "Dòng A",
+            "Dòng B",
+            "Dòng C",
+            "Trong bảng\tcó tab",
+        ]
+    );
+}
+
+#[test]
+fn word_import_reports_unreadable_and_empty_files() {
+    let empty = word_document("<x:p><x:r><x:br/></x:r></x:p>");
+    assert_eq!(
+        crate::word::read(empty.path()).unwrap_err().to_string(),
+        "Tệp Word không có nội dung văn bản."
+    );
+    fs::write(empty.path(), b"not a Word document").unwrap();
+    assert_eq!(
+        crate::word::read(empty.path()).unwrap_err().to_string(),
+        "Không đọc được tệp Word (.docx)."
+    );
+}
+
 #[test]
 fn deleting_a_block_removes_audio_and_prevents_a_late_result_from_returning() {
     let directory = tempfile::tempdir().unwrap();
@@ -76,6 +126,81 @@ fn deleting_a_block_removes_audio_and_prevents_a_late_result_from_returning() {
     assert!(project.jobs.is_empty());
     assert!(project.versions.is_empty());
     assert!(reopened.play_version(&first).is_err());
+}
+
+#[test]
+fn deleting_all_blocks_removes_their_jobs_and_audio_without_removing_characters() {
+    use crate::studio::{Block, Voice};
+
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::create(directory.path(), "Delete all dialogue").unwrap();
+    let source = directory.path().join("voice.wav");
+    fs::write(&source, wav(1)).unwrap();
+    store.set_reference(&source, "Sample").unwrap();
+    store.save_text("Legacy dialogue").unwrap();
+    let legacy = store.enqueue("https://example.com", None).unwrap();
+    store.save_result(&legacy, &wav(1)).unwrap();
+
+    let (reference_id, reference_name) = store.import_reference(&source).unwrap();
+    let mut studio = store.project().unwrap().studio;
+    let voice_id = uuid::Uuid::new_v4().to_string();
+    studio.voices.push(Voice {
+        id: voice_id.clone(),
+        name: "Narrator".into(),
+        reference_id: reference_id.clone(),
+        reference_name,
+        transcript: "Sample".into(),
+    });
+    studio.default_voice_id = Some(voice_id.clone());
+    let ids: Vec<_> = ["First", "Second"]
+        .into_iter()
+        .map(|text| {
+            let id = uuid::Uuid::new_v4().to_string();
+            studio.blocks.push(Block {
+                id: id.clone(),
+                text: text.into(),
+                voice_id: None,
+                active_version_id: None,
+                pause_ms: 0,
+            });
+            id
+        })
+        .collect();
+    studio.timeline =
+        json!({"tracks": ["Narrator"], "clips": [{"blockId": ids[0]}, {"blockId": ids[1]}]});
+    let revision = store.save_studio(&studio).unwrap();
+    let jobs = store
+        .enqueue_blocks("https://example.com", None, &ids, revision, None, false)
+        .unwrap();
+    store.save_result(&jobs[0], &wav(1)).unwrap();
+    let files = [
+        store.version_file(&legacy).unwrap(),
+        store.version_file(&jobs[0]).unwrap(),
+    ];
+
+    assert!(store.delete_all_blocks(studio).is_err());
+    assert!(files.iter().all(|path| path.is_file()));
+    let latest = store.project().unwrap().studio;
+    assert_eq!(latest.blocks.len(), 3);
+    assert_eq!(store.delete_all_blocks(latest).unwrap(), revision + 1);
+    assert!(files.iter().all(|path| !path.exists()));
+    assert!(store.save_result(&jobs[1], &wav(1)).is_err());
+
+    let reopened = Store::open(store.root().to_owned()).unwrap();
+    let project = reopened.project().unwrap();
+    assert!(project.studio.blocks.is_empty());
+    assert!(project.text.is_empty());
+    assert!(project.jobs.is_empty());
+    assert!(project.versions.is_empty());
+    assert_eq!(
+        project.studio.timeline,
+        json!({"tracks": ["Narrator"], "clips": []})
+    );
+    assert_eq!(
+        project.studio.default_voice_id.as_deref(),
+        Some(voice_id.as_str())
+    );
+    assert_eq!(reopened.play_reference(&reference_id).unwrap(), wav(1));
 }
 
 #[test]

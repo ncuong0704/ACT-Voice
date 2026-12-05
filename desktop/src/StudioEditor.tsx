@@ -1,4 +1,4 @@
-import { AudioLines, ChevronDown, ChevronUp, CircleAlert, FileText, Headphones, Mic, Plus, Redo2, RefreshCw, SlidersHorizontal, Undo2, WandSparkles } from "lucide-react";
+import { AudioLines, ChevronDown, ChevronUp, CircleAlert, FileText, Headphones, Mic, Plus, Redo2, RefreshCw, SlidersHorizontal, Undo2, Upload, WandSparkles } from "lucide-react";
 import { useRef, useState } from "react";
 import { Modal } from "./Dialogs";
 import { isActive, statuses } from "./History";
@@ -39,9 +39,13 @@ type Props = {
   cloneOptionsSupported: boolean | null;
   speechTagsSupported: boolean;
   playback: Playback | null;
+  playAll: (versionIds: string[]) => void;
+  sequence: { playback: Playback | null; next: () => void; stop: () => void; fail: () => void } | null;
   update: (studio: Studio) => void;
+  chooseWord: () => Promise<string[] | null | undefined>;
   saveCharacter: (studio: Studio) => Promise<boolean>;
   deleteBlock: (id: string) => Promise<boolean>;
+  deleteAllBlocks: () => Promise<boolean>;
   deleteRecording: (id: string) => Promise<boolean>;
   refresh: () => void;
   generate: (ids: string[], settings: CloneSettings | null) => void;
@@ -75,7 +79,7 @@ function ineligible(studio: Studio, block: Block, jobs: Job[], supported: boolea
 }
 
 export function StudioEditor(props: Props) {
-  const { studio, project, busy, connected, update } = props;
+  const { studio, project, busy, connected, update, sequence } = props;
   const versions = project.versions.filter(isStudioVersion);
   const [tag, setTag] = useState<string>(expressiveTags[0][0]);
   const [control, setControl] = useState<string>("pause");
@@ -95,6 +99,8 @@ export function StudioEditor(props: Props) {
   const placement = selected ? studio.blocks.indexOf(selected) : -1;
   const blockIds = new Set(studio.blocks.map(({ id }) => id));
   const jobs = project.jobs.filter((job) => job.blockId && blockIds.has(job.blockId));
+  const blockRecordings = studio.blocks.map((block) => currentVersion(studio, block, versions));
+  const playableIds = blockRecordings.flatMap((version) => version && version.durationMs > 0 ? [version.id] : []);
   const options = generationSettings(cloneSettings);
   const problems = studio.blocks.map((block) => ineligible(studio, block, jobs, props.speechTagsSupported,
     props.cloneOptionsSupported !== false && options?.duration !== undefined));
@@ -132,6 +138,20 @@ export function StudioEditor(props: Props) {
     update({ ...studio, ...previous });
   }
 
+  async function importWord() {
+    const paragraphs = await props.chooseWord();
+    if (!paragraphs?.length) return;
+
+    const imported = paragraphs.map((text) => newBlock(text));
+    const [first] = studio.blocks;
+    const usePlaceholder = studio.blocks.length === 1 && first.text === "" && first.voiceId === null
+      && jobs.length === 0 && versions.length === 0;
+    if (usePlaceholder) imported[0] = { ...first, text: paragraphs[0] };
+    edit({ blocks: usePlaceholder ? imported : [...studio.blocks, ...imported] });
+    select(imported[0].id);
+    requestAnimationFrame(() => textInput.current.get(imported[0].id)?.focus());
+  }
+
   function changeBlock(id: string, change: Partial<Block>) {
     edit({ blocks: studio.blocks.map((block) => block.id === id ? { ...block, ...change } : block) });
   }
@@ -157,17 +177,20 @@ export function StudioEditor(props: Props) {
     requestAnimationFrame(() => { input.focus(); input.setSelectionRange(cursor, cursor); });
   }
 
-  function confirmDeleteBlock(block: Block, index: number) {
+  function confirmDeleteBlocks(entry?: { block: Block; index: number }) {
+    const block = entry?.block;
     setConfirmation({
-      title: `Xoá đoạn ${index + 1}`,
-      body: "Văn bản và các bản WAV của đoạn sẽ bị xoá vĩnh viễn khỏi dự án.",
-      action: "Xoá",
+      title: entry ? `Xoá đoạn ${entry.index + 1}` : "Xoá tất cả đoạn thoại",
+      body: block ? "Văn bản và các bản WAV của đoạn sẽ bị xoá vĩnh viễn khỏi dự án." :
+        `Toàn bộ ${studio.blocks.length} đoạn thoại và các bản WAV đi kèm sẽ bị xoá vĩnh viễn khỏi dự án.`,
+      action: block ? "Xoá" : "Xoá tất cả",
       apply: () => {
-        void props.deleteBlock(block.id).then((deleted) => {
+        const removal = block ? props.deleteBlock(block.id) : props.deleteAllBlocks();
+        void removal.then((deleted) => {
           if (!deleted) return;
           undo.current = [];
           redo.current = [];
-          if (selectedId === block.id) select("");
+          if (!block || selectedId === block.id) select("");
         });
       },
     });
@@ -210,8 +233,15 @@ export function StudioEditor(props: Props) {
           <button type="button" className="button" aria-pressed={showInspector} onClick={() => setShowInspector(!showInspector)}><SlidersHorizontal size={15} />Chi tiết đoạn</button>
           <button type="button" className="button icon-control" aria-label="Hoàn tác kịch bản" title="Hoàn tác kịch bản" disabled={!undo.current.length || busy} onClick={() => undoScript(undo.current, redo.current)}><Undo2 size={17} /></button>
           <button type="button" className="button icon-control" aria-label="Làm lại kịch bản" title="Làm lại kịch bản" disabled={!redo.current.length || busy} onClick={() => undoScript(redo.current, undo.current)}><Redo2 size={17} /></button>
+          <button type="button" className="button" disabled={busy} onClick={importWord}><Upload size={15} />Nạp Word</button>
         </div>
-        <button type="button" className="button primary" disabled={busy || !connected || !ready.length} onClick={() => setBatch(true)}><WandSparkles size={16} />Tạo giọng hàng loạt</button>
+        <div className="studio-actions">
+          <button type="button" className="button" disabled={!sequence && (busy || !playableIds.length)}
+            onClick={sequence ? sequence.stop : () => props.playAll(playableIds)}><Headphones size={16} />{sequence ? "Dừng nghe" : "Nghe tất cả"}</button>
+          <button type="button" className="button primary" disabled={busy || !connected || !ready.length} onClick={() => setBatch(true)}><WandSparkles size={16} />Tạo giọng hàng loạt</button>
+        </div>
+        {sequence && <audio key={sequence.playback?.url} controls autoPlay src={sequence.playback?.url}
+          aria-label="Trình phát kịch bản" onEnded={sequence.next} onError={sequence.fail} />}
       </div>
       {!connected && <p className="feedback studio-notice">Thiết lập kết nối API để tạo giọng từ kịch bản.</p>}
       <CloneOptions value={cloneSettings} update={setCloneSettings} supported={props.cloneOptionsSupported} busy={busy} />
@@ -239,11 +269,13 @@ export function StudioEditor(props: Props) {
         <div className="panel studio-script">
           <header className="panel-heading">
             <div className="panel-title"><span className="panel-icon"><FileText /></span><h2>Các đoạn thoại</h2></div>
+            <button type="button" className="button delete-block" disabled={busy || studio.blocks.length === 0}
+              onClick={() => confirmDeleteBlocks()}>Xoá tất cả</button>
           </header>
           <div className="studio-panel-body blocks">
             {studio.blocks.map((block, index) => {
               const job = jobs.find((item) => item.blockId === block.id);
-              const version = currentVersion(studio, block, versions);
+              const version = blockRecordings[index];
               const problem = problems[index];
               return <article className={`script-block ${selected?.id === block.id ? "selected" : ""}`} key={block.id}>
                 <header>
@@ -267,7 +299,7 @@ export function StudioEditor(props: Props) {
                   <div className="studio-actions">
                     {version && <button type="button" className="button" disabled={busy || !version.durationMs} onClick={() => props.play(version.id)}>Nghe</button>}
                     <button type="button" className="button delete-block" disabled={busy}
-                      onClick={() => confirmDeleteBlock(block, index)}>Xoá</button>
+                      onClick={() => confirmDeleteBlocks({ block, index })}>Xoá</button>
                     <button type="button" className="button" disabled={busy || !connected || Boolean(problem)} title={problem || undefined}
                       onClick={() => generate([block.id])}><WandSparkles size={15} />Tạo giọng</button>
                   </div>

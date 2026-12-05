@@ -370,9 +370,21 @@ impl Store {
         Ok(studio.revision + 1)
     }
 
-    pub fn delete_block(&self, mut studio: Studio, id: &str) -> Result<u64> {
+    pub fn delete_block(&self, studio: Studio, id: &str) -> Result<u64> {
+        self.delete_blocks(studio, HashSet::from([id.to_owned()]))
+    }
+
+    pub fn delete_all_blocks(&self, studio: Studio) -> Result<u64> {
+        let ids = studio.blocks.iter().map(|block| block.id.clone()).collect();
+        self.delete_blocks(studio, ids)
+    }
+
+    fn delete_blocks(&self, mut studio: Studio, ids: HashSet<String>) -> Result<u64> {
+        if ids.is_empty() {
+            return Ok(studio.revision);
+        }
         let previous_count = studio.blocks.len();
-        studio.blocks.retain(|block| block.id != id);
+        studio.blocks.retain(|block| !ids.contains(&block.id));
         if studio.blocks.len() == previous_count {
             return Err("Đoạn thoại không có trong dự án.".into());
         }
@@ -381,21 +393,27 @@ impl Store {
             .get_mut("clips")
             .and_then(serde_json::Value::as_array_mut)
         {
-            clips
-                .retain(|clip| clip.get("blockId").and_then(serde_json::Value::as_str) != Some(id));
+            clips.retain(|clip| {
+                !clip
+                    .get("blockId")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|id| ids.contains(id))
+            });
         }
         let mut connection = self.connection()?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         studio.save(&transaction)?;
-        if id == LEGACY_BLOCK {
+        if ids.contains(LEGACY_BLOCK) {
             transaction.execute("UPDATE project SET text = '' WHERE id = 1", [])?;
         }
         let jobs = transaction
             .prepare(
                 "SELECT jobs.id FROM jobs LEFT JOIN studio_jobs ON studio_jobs.id = jobs.id
-             WHERE COALESCE(studio_jobs.block_id, ?2) = ?1",
+             WHERE COALESCE(studio_jobs.block_id, ?1) IN (SELECT value FROM json_each(?2))",
             )?
-            .query_map(params![id, LEGACY_BLOCK], |row| row.get::<_, String>(0))?
+            .query_map(params![LEGACY_BLOCK, serde_json::to_string(&ids)?], |row| {
+                row.get::<_, String>(0)
+            })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         for job_id in jobs {
             mark_recording_deleted(&transaction, &job_id)?;

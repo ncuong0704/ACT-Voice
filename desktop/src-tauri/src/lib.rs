@@ -2,6 +2,7 @@ mod api;
 mod project;
 mod settings;
 mod studio;
+mod word;
 
 #[cfg(test)]
 mod tests;
@@ -96,6 +97,25 @@ async fn open_project(app: AppHandle, state: State<'_, Editor>) -> CommandResult
 }
 
 #[tauri::command]
+async fn choose_word_document(
+    app: AppHandle,
+    state: State<'_, Editor>,
+) -> CommandResult<Option<Vec<String>>> {
+    state.project()?;
+    let Some(file) = app
+        .dialog()
+        .file()
+        .set_title("Chọn tệp Word")
+        .add_filter("Word", &["docx"])
+        .blocking_pick_file()
+    else {
+        return Ok(None);
+    };
+    let path = file.into_path().map_err(|error| error.to_string())?;
+    command(word::read(&path)).map(Some)
+}
+
+#[tauri::command]
 fn get_project(state: State<'_, Editor>) -> CommandResult<Option<Project>> {
     command(state.active()?.map(|store| store.project()).transpose())
 }
@@ -141,6 +161,13 @@ fn delete_block(
 ) -> CommandResult<Project> {
     let store = state.project()?;
     command(store.delete_block(studio, &block_id))?;
+    command(store.project())
+}
+
+#[tauri::command]
+fn delete_all_blocks(state: State<'_, Editor>, studio: Studio) -> CommandResult<Project> {
+    let store = state.project()?;
+    command(store.delete_all_blocks(studio))?;
     command(store.project())
 }
 
@@ -322,11 +349,13 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             create_project,
             open_project,
+            choose_word_document,
             get_project,
             close_editor,
             save_script,
             save_studio,
             delete_block,
+            delete_all_blocks,
             delete_recording,
             choose_reference,
             choose_studio_reference,

@@ -14,15 +14,13 @@ const scriptLimit = 2000;
 const transcriptLimit = 1000;
 const defaultApiUrl = "https://ai.vienthongact.vn/api/v1";
 type Panel = "create" | "settings" | "exit";
+type PlaybackRequest = { kind: "version" | "reference"; id: string }
+  | { kind: "sequence"; ids: string[]; index: number };
 
 function message(error: unknown) {
   if (typeof error === "string") return error;
   if (error instanceof Error) return error.message;
   return "Có lỗi xảy ra. Vui lòng thử lại.";
-}
-
-async function readWav(versionId: string) {
-  return readAudio("play_version", { versionId });
 }
 
 async function readAudio(command: string, args: Record<string, unknown>) {
@@ -56,7 +54,10 @@ export default function App() {
   const [refreshing, setRefreshing] = useState(false);
   const refreshFlight = useRef<Promise<void> | null>(null);
   const operation = useRef(0);
-  const [playback, setPlayback] = useState<Playback | null>(null);
+  const [playbackRequest, setPlaybackRequest] = useState<PlaybackRequest | null>(null);
+  const [loadedAudio, setLoadedAudio] = useState<{ request: PlaybackRequest; playback: Playback } | null>(null);
+  const playback = loadedAudio?.request === playbackRequest ? loadedAudio.playback : null;
+  const playingAll = playbackRequest?.kind === "sequence";
 
   function loadProject(next: Project) {
     setProject(next);
@@ -66,7 +67,7 @@ export default function App() {
     savedStudio.current = next.studio;
     setSaveError("");
     setProjectSession((session) => session + 1);
-    setPlayback(null);
+    setPlaybackRequest(null);
     setPollError("");
   }
 
@@ -88,9 +89,28 @@ export default function App() {
     });
   }, []);
 
-  useEffect(() => () => {
-    if (playback) URL.revokeObjectURL(playback.url);
-  }, [playback]);
+  useEffect(() => {
+    if (!playbackRequest) return;
+    const id = playbackRequest.kind === "sequence" ? playbackRequest.ids[playbackRequest.index] : playbackRequest.id;
+    const audio = playbackRequest.kind === "reference"
+      ? readAudio("play_reference", { referenceId: id })
+      : readAudio("play_version", { versionId: id });
+    let cancelled = false;
+    let url: string | undefined;
+    void audio.then((wav) => {
+      if (cancelled) return;
+      url = URL.createObjectURL(wav);
+      setLoadedAudio({ request: playbackRequest, playback: { id, url } });
+    }).catch((cause: unknown) => {
+      if (cancelled) return;
+      setError(message(cause));
+      setPlaybackRequest(null);
+    });
+    return () => {
+      cancelled = true;
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [playbackRequest]);
 
   useEffect(() => {
     setCloneOptionsSupported(settings.hasToken ? null : false);
@@ -250,7 +270,7 @@ export default function App() {
     }, (error) => { setError(error); setPanel("exit"); });
   });
 
-  async function deleteFromProject(command: string, args: Record<string, string>) {
+  async function deleteFromProject(command: string, args: Record<string, string> = {}) {
     return Boolean(await run(async () => {
       const next = await invoke<Project>(command, { studio: draftStudio.current, ...args });
       if (!next.studio) throw new Error("Không đọc được dự án sau khi xoá.");
@@ -258,7 +278,7 @@ export default function App() {
       savedStudio.current = next.studio;
       setStudio(next.studio);
       setSaveError("");
-      setPlayback(null);
+      setPlaybackRequest(null);
       return true;
     }));
   }
@@ -278,10 +298,20 @@ export default function App() {
     });
   }
 
+  function startPlayback(request: PlaybackRequest) {
+    setError("");
+    setPlaybackRequest(request);
+  }
+
   function play(versionId: string) {
-    void run(async () => {
-      const wav = await readWav(versionId);
-      setPlayback({ id: versionId, url: URL.createObjectURL(wav) });
+    startPlayback({ kind: "version", id: versionId });
+  }
+
+  function advancePlayback() {
+    setPlaybackRequest((current) => {
+      if (current !== playbackRequest || current?.kind !== "sequence") return current;
+      const index = current.index + 1;
+      return index < current.ids.length ? { ...current, index } : null;
     });
   }
 
@@ -326,11 +356,23 @@ export default function App() {
           saveStatus={saveError ? `Chưa lưu được · ${saveError}` : saving ? "Đang tự lưu…" : dirtyStudio ? "Đang chờ lưu…" : "Đã tự lưu"}
           busy={busy} refreshing={refreshing} pollError={pollError}
           error={error}
-          connected={hasConnection} playback={playback} update={setStudio}
+          connected={hasConnection} playback={playingAll ? null : playback} update={setStudio}
+          playAll={(ids) => startPlayback({ kind: "sequence", ids, index: 0 })}
+          sequence={playingAll ? {
+            playback,
+            next: advancePlayback,
+            stop: () => setPlaybackRequest(null),
+            fail: () => {
+              setError("Không phát được bản thu WAV.");
+              setPlaybackRequest(null);
+            },
+          } : null}
+          chooseWord={() => run(() => invoke<string[] | null>("choose_word_document"))}
           cloneOptionsSupported={cloneOptionsSupported}
           speechTagsSupported={speechTagsSupported}
           saveCharacter={async (draft) => (await run(() => persistStudio(draft))) !== undefined}
           deleteBlock={(blockId) => deleteFromProject("delete_block", { blockId })}
+          deleteAllBlocks={() => deleteFromProject("delete_all_blocks")}
           deleteRecording={(versionId) => deleteFromProject("delete_recording", { versionId })}
           refresh={() => void poll()}
           generate={(blockIds, cloneSettings) => void run(async () => {
@@ -341,10 +383,7 @@ export default function App() {
           abandon={(id) => void run(async () => { setProject(await invoke<Project>("abandon_generation", { id })); })}
           chooseReference={() => run(() => invoke<[string, string] | null>("choose_studio_reference"))}
           discardReference={() => void run(() => invoke("discard_studio_reference"))}
-          previewReference={(referenceId) => void run(async () => {
-            const wav = await readAudio("play_reference", { referenceId });
-            setPlayback({ id: referenceId, url: URL.createObjectURL(wav) });
-          })}
+          previewReference={(referenceId) => startPlayback({ kind: "reference", id: referenceId })}
           play={play}
         /> : <>
         <div className="workspace-grid">

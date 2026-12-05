@@ -68,6 +68,16 @@
 .removed-versions summary { cursor: pointer; padding: 12px; font-weight: 650; }
 .batch-skipped { max-height: 220px; overflow: auto; color: var(--muted); }
 
+@media (width > 680px) {
+  .studio-columns > :is(.studio-voices, .studio-inspector) {
+    position: sticky;
+    top: 13px;
+    max-height: calc(100dvh - 26px);
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  .studio-columns > :is(.studio-voices, .studio-inspector) > .studio-panel-body { overflow-y: auto; }
+}
 @media (max-width: 930px) {
   .studio-columns.with-voices.with-inspector { grid-template-columns: minmax(0, 1fr) minmax(222px, 0.55fr); }
   .studio-columns.with-voices.with-inspector .studio-voices { grid-row: 2; }

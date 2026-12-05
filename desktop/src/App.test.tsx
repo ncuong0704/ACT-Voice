@@ -36,6 +36,99 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+test("appends Word paragraphs in order and saves them as separate dialogue blocks", async () => {
+  let studio: Studio = {
+    revision: 0, voices: [], defaultVoiceId: null,
+    blocks: [{ id: "existing", text: "Đoạn đã có", voiceId: null, activeVersionId: null, pauseMs: 0 }],
+  };
+  start({ ...project, studio }, {
+    choose_word_document: () => ["Một dòng tiếng Việt.", "Dòng thứ hai."],
+    save_studio: ({ studio: changed }: { studio: Studio }) => {
+      studio = { ...changed, revision: changed.revision + 1 };
+      return studio.revision;
+    },
+  });
+
+  fireEvent.click(await screen.findByRole("button", { name: "Nạp Word" }));
+  expect(await screen.findByRole("textbox", { name: "Đoạn 2" })).toHaveProperty("value", "Một dòng tiếng Việt.");
+  expect(screen.getByRole("textbox", { name: "Đoạn 3" })).toHaveProperty("value", "Dòng thứ hai.");
+  await waitFor(() => expect(studio.blocks.map(({ text }) => text)).toEqual([
+    "Đoạn đã có", "Một dòng tiếng Việt.", "Dòng thứ hai.",
+  ]));
+  expect(studio.blocks[0].id).toBe("existing");
+});
+
+test("reuses the initial empty dialogue when importing a Word document", async () => {
+  const studio: Studio = {
+    revision: 0, voices: [], defaultVoiceId: null,
+    blocks: [{ id: "placeholder", text: "", voiceId: null, activeVersionId: null, pauseMs: 0 }],
+  };
+  start({ ...project, studio }, {
+    choose_word_document: () => ["Nội dung nhập"],
+    save_studio: () => 1,
+  });
+
+  fireEvent.click(await screen.findByRole("button", { name: "Nạp Word" }));
+  await waitFor(() => expect(screen.getByRole("textbox", { name: "Đoạn 1" })).toHaveProperty("value", "Nội dung nhập"));
+  expect(screen.queryByRole("textbox", { name: "Đoạn 2" })).toBeNull();
+});
+
+function scriptWithRecordings() {
+  const studio: Studio = {
+    revision: 0, voices: [], defaultVoiceId: null,
+    blocks: ["a", "b", "c", "d"].map((id) => ({
+      id, text: id, voiceId: null, activeVersionId: id === "b" ? null : `rec-${id}`, pauseMs: 0,
+    })),
+  };
+  const versions: StudioVersion[] = ["d", "c", "a"].map((id) => ({
+    id: `rec-${id}`, blockId: id, voiceId: null, voiceName: null, referenceId: "ref",
+    transcript: "Mẫu", text: id, durationMs: id === "c" ? 0 : 1000, createdAt: pending.createdAt,
+  }));
+  versions.unshift({ ...versions[2], id: "alternate-a" });
+  return { ...project, studio, versions };
+}
+
+test("plays the chosen recordings in script order, advancing only when each one ends", async () => {
+  const loaded: string[] = [];
+  start(scriptWithRecordings(), {
+    play_version: ({ versionId }: { versionId: string }) => {
+      loaded.push(versionId);
+      return [82, 73, 70, 70];
+    },
+  });
+
+  fireEvent.click(await screen.findByRole("button", { name: "Nghe tất cả" }));
+  const player = () => screen.getByLabelText("Trình phát kịch bản") as HTMLAudioElement;
+  await waitFor(() => expect(player().getAttribute("src")).toMatch(/^blob:/));
+  const first = player();
+  expect(loaded).toEqual(["rec-a"]);
+  fireEvent.ended(first);
+  await waitFor(() => expect(player().getAttribute("src")).toMatch(/^blob:/));
+  expect(player().src).not.toBe(first.src);
+  expect(loaded).toEqual(["rec-a", "rec-d"]);
+  fireEvent.ended(player());
+  expect(screen.getByRole("button", { name: "Nghe tất cả" })).toHaveProperty("disabled", false);
+  expect(screen.queryByLabelText("Trình phát kịch bản")).toBeNull();
+});
+
+test("stopping playback while loading prevents audio from starting later", async () => {
+  let finishRead: (data: number[]) => void = () => { throw new Error("Recording was never requested"); };
+  start(scriptWithRecordings(), {
+    play_version: () => new Promise<number[]>((resolve) => { finishRead = resolve; }),
+  });
+
+  fireEvent.click(await screen.findByRole("button", { name: "Nghe tất cả" }));
+  await waitFor(() => expect(native).toHaveBeenCalledWith("play_version", { versionId: "rec-a" }));
+  fireEvent.click(screen.getByRole("button", { name: "Dừng nghe" }));
+  finishRead([82, 73, 70, 70]);
+  fireEvent.click(within(screen.getByRole("textbox", { name: "Đoạn 4" }).closest("article")!).getByRole("button", { name: "Nghe" }));
+  await waitFor(() => expect(native).toHaveBeenCalledWith("play_version", { versionId: "rec-d" }));
+  finishRead([82, 73, 70, 70]);
+  expect(await screen.findByLabelText("Bản thu đoạn 4")).toBeTruthy();
+  expect(screen.queryByLabelText("Bản thu đoạn 1")).toBeNull();
+  expect(screen.queryByLabelText("Trình phát kịch bản")).toBeNull();
+});
+
 test("saves a new character directly and keeps the form available if saving fails", async () => {
   const studio: Studio = {
     revision: 0, voices: [], defaultVoiceId: null, blocks: [],
@@ -222,6 +315,33 @@ test("wraps selected text and permanently deletes a block after confirmation", a
   await waitFor(() => expect(screen.queryByRole("textbox", { name: "Đoạn 1" })).toBeNull());
   expect(screen.queryByText(/Bản thu của các đoạn đã xóa/)).toBeNull();
   expect(screen.getByRole("button", { name: "Hoàn tác kịch bản" })).toHaveProperty("disabled", true);
+});
+
+test("clears all dialogue only after confirmation and keeps the project's characters", async () => {
+  const voice = { id: "v", name: "Người kể", referenceId: "ref", referenceName: "mau.wav", transcript: "Mẫu" };
+  const initial = scriptWithRecordings();
+  const studio = { ...initial.studio, voices: [voice], defaultVoiceId: voice.id };
+  start({ ...initial, studio }, {
+    delete_all_blocks: (args) => {
+      expect(args).toEqual({ studio });
+      return { ...initial, studio: { ...studio, revision: 1, blocks: [] }, versions: [] };
+    },
+  });
+
+  const button = await screen.findByRole("button", { name: "Xoá tất cả" });
+  fireEvent.click(button);
+  let dialog = screen.getByRole("dialog", { name: "Xoá tất cả đoạn thoại" });
+  expect(native.mock.calls.some(([command]) => command === "delete_all_blocks")).toBe(false);
+  fireEvent.click(within(dialog).getByRole("button", { name: "Hủy" }));
+  expect(screen.getByRole("textbox", { name: "Đoạn 4" })).toHaveProperty("value", "d");
+  expect(native.mock.calls.some(([command]) => command === "delete_all_blocks")).toBe(false);
+
+  fireEvent.click(button);
+  dialog = screen.getByRole("dialog", { name: "Xoá tất cả đoạn thoại" });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Xoá tất cả" }));
+  await waitFor(() => expect(screen.queryAllByRole("textbox", { name: /^Đoạn \d+$/ })).toHaveLength(0));
+  expect(screen.getByRole("button", { name: "Xoá tất cả" })).toHaveProperty("disabled", true);
+  expect(screen.getByLabelText("Giọng mặc định")).toHaveProperty("value", voice.id);
 });
 
 test("opens a named project through the native folder dialog and edits the reference transcript", async () => {
