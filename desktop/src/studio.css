@@ -65,6 +65,7 @@
 .studio-queue, .removed-versions { margin-top: 13px; }
 .studio-job { display: flex; justify-content: space-between; gap: 12px; padding: 9px 0; border-bottom: 1px solid var(--border); align-items: center; }
 .studio-job:last-child { border-bottom: 0; padding-bottom: 0; }
+.studio-pagination { justify-content: flex-end; margin-top: 12px; }
 .removed-versions summary { cursor: pointer; padding: 12px; font-weight: 650; }
 .batch-skipped { max-height: 220px; overflow: auto; color: var(--muted); }
 

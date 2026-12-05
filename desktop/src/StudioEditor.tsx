@@ -26,6 +26,7 @@ const speechControls = [
 type Script = Pick<Studio, "blocks" | "voices" | "defaultVoiceId">;
 type Confirmation = { title: string; body: string; action: string; apply: () => void };
 const timestamp = new Intl.DateTimeFormat("vi-VN", { dateStyle: "short", timeStyle: "short" });
+const jobsPerPage = 10;
 
 type Props = {
   studio: Studio;
@@ -93,6 +94,7 @@ export function StudioEditor(props: Props) {
   const [validateVoice, setValidateVoice] = useState(false);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
   const [batch, setBatch] = useState(false);
+  const [jobPage, setJobPage] = useState(1);
   const [exportedAudio, setExportedAudio] = useState<string>();
   const undo = useRef<Script[]>([]);
   const redo = useRef<Script[]>([]);
@@ -109,6 +111,11 @@ export function StudioEditor(props: Props) {
     props.cloneOptionsSupported !== false && options?.duration !== undefined));
   const ready = studio.blocks.filter((_, index) => !problems[index]);
   const workingJobs = jobs.some(isActive);
+  const progressJobs = jobs.filter((job) => job.status !== "succeeded");
+  const jobPageCount = Math.max(1, Math.ceil(progressJobs.length / jobsPerPage));
+  const currentJobPage = Math.min(jobPage, jobPageCount);
+  if (jobPage !== currentJobPage) setJobPage(currentJobPage);
+  const visibleJobs = progressJobs.slice((currentJobPage - 1) * jobsPerPage, currentJobPage * jobsPerPage);
   const missingVoiceField = voiceDraft && (
     !voiceDraft.name.trim() ? "Nhập tên nhân vật." :
     !voiceDraft.referenceId ? "Chọn tệp giọng mẫu cho nhân vật." :
@@ -212,7 +219,7 @@ export function StudioEditor(props: Props) {
   function confirmDeleteRecordingHistory() {
     setConfirmation({
       title: "Xoá lịch sử bản thu",
-      body: `Toàn bộ ${versions.length} bản thu WAV trong dự án sẽ bị xoá vĩnh viễn. Bạn có thể tạo giọng lại từ kịch bản hiện tại.`,
+      body: "Khi bạn xác nhận, toàn bộ bản thu WAV đã hoàn thành trong dự án sẽ bị xoá vĩnh viễn. Yêu cầu đang xử lý vẫn có thể tạo bản thu mới.",
       action: "Xoá lịch sử bản thu",
       apply: () => void props.deleteRecordingHistory().then((deleted) => {
         if (deleted) clearScriptHistory();
@@ -401,24 +408,31 @@ export function StudioEditor(props: Props) {
         </aside>}
       </div>
 
-      {(jobs.some((job) => job.status !== "succeeded") || props.pollError) && <section className="panel studio-queue" aria-label="Tiến độ tạo giọng">
+      {(progressJobs.length > 0 || props.pollError) && <section className="panel studio-queue" aria-label="Tiến độ tạo giọng">
         <header className="panel-heading"><h2>Tiến độ tạo giọng</h2>
           {workingJobs && <button type="button" className="button" disabled={busy || props.refreshing} onClick={props.refresh}><RefreshCw size={15} className={props.refreshing ? "spin" : ""} />Cập nhật tiến độ</button>}
         </header>
-        <div className="studio-panel-body" aria-live="polite">
-          {props.pollError && <p className="feedback error"><CircleAlert size={15} /> {props.pollError}</p>}
-          {jobs.filter((job) => job.status !== "succeeded").map((job) => {
-            const index = studio.blocks.findIndex(({ id }) => id === job.blockId);
-            const blocked = jobs.some((other) => other.blockId === job.blockId && isActive(other));
-            return <div className="studio-job" key={job.id}>
-              <div><strong>{index >= 0 ? `Đoạn ${index + 1}` : "Đoạn đã xóa"}{job.voiceName ? ` · ${job.voiceName}` : ""}</strong><p className="quiet">{statuses[job.status] ?? job.status}</p>{job.error && <p className="recording-stale">{job.error}</p>}</div>
-              {isActive(job) && <button type="button" className="button" disabled={busy} onClick={() => setConfirmation({
-                title: "Dừng theo dõi yêu cầu", body: "Bạn có thể tạo lại đoạn này ngay. Dịch vụ có thể tiếp tục xử lý yêu cầu đã nhận.",
-                action: "Dừng theo dõi", apply: () => props.abandon(job.id),
-              })}>Dừng theo dõi</button>}
-              {(job.status === "failed" || job.status === "cancelled") && <button type="button" className="button" disabled={busy || !connected || blocked} title="Thử lại bằng nội dung và giọng của lần tạo trước" onClick={() => props.retry(job.id)}>Thử lại</button>}
-            </div>;
-          })}
+        <div className="studio-panel-body">
+          <div aria-live="polite">
+            {props.pollError && <p className="feedback error"><CircleAlert size={15} /> {props.pollError}</p>}
+            {visibleJobs.map((job) => {
+              const index = studio.blocks.findIndex(({ id }) => id === job.blockId);
+              const blocked = jobs.some((other) => other.blockId === job.blockId && isActive(other));
+              return <div className="studio-job" key={job.id}>
+                <div><strong>{index >= 0 ? `Đoạn ${index + 1}` : "Đoạn đã xóa"}{job.voiceName ? ` · ${job.voiceName}` : ""}</strong><p className="quiet">{statuses[job.status] ?? job.status}</p>{job.error && <p className="recording-stale">{job.error}</p>}</div>
+                {isActive(job) && <button type="button" className="button" disabled={busy} onClick={() => setConfirmation({
+                  title: "Dừng theo dõi yêu cầu", body: "Bạn có thể tạo lại đoạn này ngay. Dịch vụ có thể tiếp tục xử lý yêu cầu đã nhận.",
+                  action: "Dừng theo dõi", apply: () => props.abandon(job.id),
+                })}>Dừng theo dõi</button>}
+                {(job.status === "failed" || job.status === "cancelled") && <button type="button" className="button" disabled={busy || !connected || blocked} title="Thử lại bằng nội dung và giọng của lần tạo trước" onClick={() => props.retry(job.id)}>Thử lại</button>}
+              </div>;
+            })}
+          </div>
+          {jobPageCount > 1 && <nav className="studio-actions studio-pagination" aria-label="Phân trang tiến độ tạo giọng">
+            <button type="button" className="button" disabled={currentJobPage === 1} onClick={() => setJobPage(currentJobPage - 1)}>Trang trước</button>
+            <span className="quiet" role="status">Trang {currentJobPage} / {jobPageCount}</span>
+            <button type="button" className="button" disabled={currentJobPage === jobPageCount} onClick={() => setJobPage(currentJobPage + 1)}>Trang sau</button>
+          </nav>}
         </div>
       </section>}
     </section>

@@ -184,10 +184,17 @@ fn delete_recording(
 }
 
 #[tauri::command]
-fn delete_recording_history(state: State<'_, Editor>, studio: Studio) -> CommandResult<Project> {
+async fn delete_recording_history(
+    state: State<'_, Editor>,
+    studio: Studio,
+) -> CommandResult<Project> {
     let store = state.project()?;
-    command(store.delete_recording_history(studio))?;
-    command(store.project())
+    tauri::async_runtime::spawn_blocking(move || {
+        command(store.delete_recording_history(studio))?;
+        command(store.project())
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]

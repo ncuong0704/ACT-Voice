@@ -10,6 +10,7 @@
 4. Dùng **Thêm đoạn** để chia kịch bản và gán nhân vật cho từng đoạn, hoặc chọn giọng mặc định. Mỗi đoạn được gửi tối đa 2.000 ký tự.
 5. Chọn **Tạo giọng** trên từng đoạn hoặc **Tạo giọng hàng loạt**. Theo dõi trạng thái, thử lại yêu cầu lỗi và nghe hoặc chọn bản thu trong lịch sử. Mỗi lần thành công lưu một WAV riêng.
 6. Trong **Chi tiết đoạn**, chèn thẻ biểu cảm, chèn khoảng nghỉ hoặc bọc phần văn bản đang chọn bằng thẻ nhịp đọc. Dùng **Nghe** để kiểm tra bản thu. App tự lưu kịch bản và ghi WAV vào thư mục `versions`, với tên như `Đoạn 1 - Trích lời đọc - mã.wav`. Số trong tên theo thứ tự đoạn trong dự án. Dùng **Xoá** trên đoạn để xoá cả đoạn hoặc dùng **Xoá** trong lịch sử để xoá riêng một bản thu.
+7. Dùng **Xuất audio** để gộp các bản thu đang dùng thành một tệp WAV theo thứ tự đoạn. Dùng **Xoá lịch sử bản thu** trên thanh công cụ để xoá toàn bộ bản thu đã hoàn thành của dự án và giữ lại kịch bản. Mục **Tiến độ tạo giọng** hiển thị tối đa 10 yêu cầu mỗi trang.
 
 **Cấu hình Voice Clone** điều khiển ngôn ngữ, cách đọc và tham số suy luận khi endpoint trả `clone_options: true` trong health check. Chọn cách đọc có sẵn, ví dụ thì thầm hoặc cao độ thấp. Worker của repo nhận tùy chọn dưới dạng trường multipart `generation_settings` chứa JSON. Gateway tương thích chuyển cùng đối tượng từ payload JSON của `/audio/generations` sang worker. Các gateway cũ có thể tiếp tục dùng cấu hình mặc định. Bản thu của dự án cũ có thể nghe từ lịch sử.
 

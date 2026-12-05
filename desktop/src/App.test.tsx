@@ -139,7 +139,7 @@ test("exports the recordings in use in dialogue order", async () => {
 });
 
 test("clears recording history across the project only after confirmation", async () => {
-  const initial = scriptWithRecordings();
+  const initial = { ...scriptWithRecordings(), jobs: [{ ...pending, blockId: "a" }] };
   start(initial, {
     delete_recording_history: () => ({ ...initial, versions: [], studio: {
       ...initial.studio, revision: 1,
@@ -152,6 +152,7 @@ test("clears recording history across the project only after confirmation", asyn
   const clear = await screen.findByRole("button", { name: "Xoá lịch sử bản thu" });
   fireEvent.click(clear);
   let dialog = screen.getByRole("dialog", { name: "Xoá lịch sử bản thu" });
+  expect(within(dialog).getByText(/Yêu cầu đang xử lý vẫn có thể tạo bản thu mới/)).toBeTruthy();
   fireEvent.click(within(dialog).getByRole("button", { name: "Hủy" }));
   expect(native.mock.calls.some(([command]) => command === "delete_recording_history")).toBe(false);
   fireEvent.click(clear);
@@ -236,6 +237,44 @@ test("keeps the selected recording and automatically saves an expressive tag", a
   expect(screen.queryByRole("button", { name: "Tải WAV" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Lưu dự án" })).toBeNull();
   await waitFor(() => expect(studio.blocks[0].text).toBe("[laughter] Kịch bản mới"));
+});
+
+test("paginates generation progress and keeps the page valid after a refresh", async () => {
+  const initial = scriptWithRecordings();
+  const jobs = Array.from({ length: 21 }, (_, index) => ({
+    ...pending, id: `job-${index}`, blockId: "a",
+    status: index === 0 ? "pending" : "failed", error: `Chi tiết lỗi ${index + 1}`,
+  }));
+  const succeeded = { ...pending, id: "finished", blockId: "b", status: "succeeded", error: null };
+  start({ ...initial, jobs: [succeeded, ...jobs] }, {
+    refresh_jobs: () => ({ ...initial, jobs: jobs.slice(0, 11) }),
+  });
+
+  const progress = within(await screen.findByRole("region", { name: "Tiến độ tạo giọng" }));
+  const pagination = within(progress.getByRole("navigation", { name: "Phân trang tiến độ tạo giọng" }));
+  const previous = pagination.getByRole("button", { name: "Trang trước" });
+  const next = pagination.getByRole("button", { name: "Trang sau" });
+  expect(pagination.getByText("Trang 1 / 3")).toBeTruthy();
+  expect(previous).toHaveProperty("disabled", true);
+  expect(progress.getAllByText(/^Chi tiết lỗi /)).toHaveLength(10);
+  expect(progress.getByText("Chi tiết lỗi 10")).toBeTruthy();
+  expect(progress.queryByText("Chi tiết lỗi 11")).toBeNull();
+
+  fireEvent.click(next);
+  expect(pagination.getByText("Trang 2 / 3")).toBeTruthy();
+  expect(progress.getByText("Chi tiết lỗi 11")).toBeTruthy();
+  expect(progress.queryByText("Chi tiết lỗi 10")).toBeNull();
+  fireEvent.click(next);
+  expect(pagination.getByText("Trang 3 / 3")).toBeTruthy();
+  expect(progress.getByText("Chi tiết lỗi 21")).toBeTruthy();
+  expect(next).toHaveProperty("disabled", true);
+
+  fireEvent.click(progress.getByRole("button", { name: "Cập nhật tiến độ" }));
+  expect(await pagination.findByText("Trang 2 / 2")).toBeTruthy();
+  expect(progress.getByText("Chi tiết lỗi 11")).toBeTruthy();
+  fireEvent.click(previous);
+  expect(pagination.getByText("Trang 1 / 2")).toBeTruthy();
+  expect(progress.getByRole("button", { name: "Dừng theo dõi" })).toBeTruthy();
 });
 
 test("submits clone settings from the workspace when the endpoint advertises support", async () => {
