@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use rusqlite::{params, Connection, Transaction};
 use serde::{Deserialize, Serialize};
@@ -16,6 +16,8 @@ pub struct Studio {
     pub voices: Vec<Voice>,
     pub default_voice_id: Option<String>,
     pub blocks: Vec<Block>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub audio_edits: HashMap<String, crate::audio::AudioEdit>,
     // Round-trip timelines saved by the previous editor.
     #[serde(default)]
     pub timeline: serde_json::Value,
@@ -93,6 +95,7 @@ pub fn migrate(transaction: &Transaction<'_>) -> Result<()> {
         .collect();
     let studio = Studio {
         revision: 0,
+        audio_edits: HashMap::new(),
         default_voice_id: voices.first().map(|voice| voice.id.clone()),
         voices,
         blocks: vec![Block {
@@ -129,6 +132,10 @@ impl Studio {
     }
 
     pub fn save(&self, transaction: &Transaction<'_>) -> Result<()> {
+        for (id, edit) in &self.audio_edits {
+            Uuid::parse_str(id)?;
+            edit.validate()?;
+        }
         let voices = unique_ids(self.voices.iter().map(|voice| voice.id.as_str()))?;
         unique_ids(self.blocks.iter().map(|block| block.id.as_str()))?;
         if self

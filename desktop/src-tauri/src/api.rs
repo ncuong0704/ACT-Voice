@@ -370,6 +370,9 @@ impl Api {
     }
 
     async fn refresh_job(&self, store: &Store, job: &PendingJob) -> Result<()> {
+        if !store.job_is_active(&job.id)? {
+            return Ok(());
+        }
         if let Some(error) = self.waiting() {
             return store.update_job(&job.id, &job.status, None, Some(&error.message));
         }
@@ -400,6 +403,9 @@ impl Api {
             Status::Cancelled => "cancelled",
             Status::Succeeded => {
                 store.update_job(&job.id, "running", Some(&remote_id), None)?;
+                if !store.job_is_active(&job.id)? {
+                    return Ok(());
+                }
                 return match self.job_result(&remote_id).await {
                     Ok(audio) => match store.save_result(&job.id, &audio) {
                         Ok(()) => Ok(()),

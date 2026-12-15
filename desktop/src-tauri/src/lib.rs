@@ -226,8 +226,12 @@ async fn export_audio(
     } else {
         destination.with_extension("wav")
     };
-    command(store.export_audio(&version_ids, &destination))?;
-    Ok(Some(destination.to_string_lossy().into_owned()))
+    tauri::async_runtime::spawn_blocking(move || {
+        command(store.export_audio(&version_ids, &destination))?;
+        Ok(Some(destination.to_string_lossy().into_owned()))
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -361,7 +365,21 @@ async fn retry_generation(state: State<'_, Editor>, id: String) -> CommandResult
 #[tauri::command]
 fn abandon_generation(state: State<'_, Editor>, id: String) -> CommandResult<Project> {
     let store = state.project()?;
-    command(store.abandon_job(&id))?;
+    command(store.abandon_jobs(Some(&id)))?;
+    command(store.project())
+}
+
+#[tauri::command]
+fn abandon_all_generations(state: State<'_, Editor>) -> CommandResult<Project> {
+    let store = state.project()?;
+    command(store.abandon_jobs(None))?;
+    command(store.project())
+}
+
+#[tauri::command]
+fn clear_finished_generations(state: State<'_, Editor>) -> CommandResult<Project> {
+    let store = state.project()?;
+    command(store.clear_finished_jobs())?;
     command(store.project())
 }
 
@@ -377,9 +395,42 @@ async fn refresh_jobs(state: State<'_, Editor>) -> CommandResult<Project> {
 }
 
 #[tauri::command]
-async fn play_version(state: State<'_, Editor>, version_id: String) -> CommandResult<Response> {
+async fn play_version(
+    state: State<'_, Editor>,
+    version_id: String,
+    edit: Option<audio::AudioEdit>,
+) -> CommandResult<Response> {
     let store = state.project()?;
-    Ok(Response::new(command(store.play_version(&version_id))?))
+    tauri::async_runtime::spawn_blocking(move || {
+        let bytes = match edit {
+            Some(edit) => command(
+                store
+                    .version_file(&version_id)
+                    .and_then(|path| audio::render(&path, edit)),
+            )?,
+            None => command(store.play_version(&version_id))?,
+        };
+        Ok(Response::new(bytes))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn recording_waveform(
+    state: State<'_, Editor>,
+    version_id: String,
+) -> CommandResult<Vec<f32>> {
+    let store = state.project()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        command(
+            store
+                .version_file(&version_id)
+                .and_then(|path| audio::waveform(&path)),
+        )
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 pub fn run() {
@@ -420,8 +471,11 @@ pub fn run() {
             generate_blocks,
             retry_generation,
             abandon_generation,
+            abandon_all_generations,
+            clear_finished_generations,
             refresh_jobs,
             play_version,
+            recording_waveform,
         ])
         .run(tauri::generate_context!())
         .expect("The desktop app could not start");

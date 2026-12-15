@@ -8,14 +8,15 @@ import { History, isActive } from "./History";
 import type { Playback } from "./History";
 import type { Project, Settings } from "./native";
 import { StudioEditor } from "./StudioEditor";
-import type { Studio } from "./studio";
+import type { AudioEdit, Studio } from "./studio";
 
 const scriptLimit = 2000;
 const transcriptLimit = 1000;
 const defaultApiUrl = "https://ai.vienthongact.vn/api/v1";
 type Panel = "create" | "settings" | "exit";
-type PlaybackRequest = { kind: "version" | "reference"; id: string }
-  | { kind: "sequence"; ids: string[]; index: number };
+type PlaybackRequest = { kind: "reference"; id: string }
+  | { kind: "version"; id: string; edit?: AudioEdit }
+  | { kind: "sequence"; ids: string[]; index: number; edits?: Studio["audioEdits"] };
 
 function message(error: unknown) {
   if (typeof error === "string") return error;
@@ -92,9 +93,11 @@ export default function App() {
   useEffect(() => {
     if (!playbackRequest) return;
     const id = playbackRequest.kind === "sequence" ? playbackRequest.ids[playbackRequest.index] : playbackRequest.id;
+    const edit = playbackRequest.kind === "sequence" ? playbackRequest.edits?.[id]
+      : playbackRequest.kind === "version" ? playbackRequest.edit : undefined;
     const audio = playbackRequest.kind === "reference"
       ? readAudio("play_reference", { referenceId: id })
-      : readAudio("play_version", { versionId: id });
+      : readAudio("play_version", { versionId: id, ...(edit ? { edit } : {}) });
     let cancelled = false;
     let url: string | undefined;
     void audio.then((wav) => {
@@ -181,6 +184,14 @@ export default function App() {
       locked.current = false;
       setBusy(false);
     }
+  }
+
+  function updateProgress(command: string, args?: Record<string, string>) {
+    void run(async () => {
+      const next = await invoke<Project>(command, args);
+      setProject(next);
+      if (!next.jobs.some(isActive)) setPollError("");
+    });
   }
 
   const scriptLength = Array.from(text).length;
@@ -304,7 +315,7 @@ export default function App() {
   }
 
   function play(versionId: string) {
-    startPlayback({ kind: "version", id: versionId });
+    startPlayback({ kind: "version", id: versionId, edit: draftStudio.current?.audioEdits?.[versionId] });
   }
 
   function advancePlayback() {
@@ -357,7 +368,7 @@ export default function App() {
           busy={busy} refreshing={refreshing} pollError={pollError}
           error={error}
           connected={hasConnection} playback={playingAll ? null : playback} update={setStudio}
-          playAll={(ids) => startPlayback({ kind: "sequence", ids, index: 0 })}
+          playAll={(ids) => startPlayback({ kind: "sequence", ids, index: 0, edits: studio.audioEdits })}
           sequence={playingAll ? {
             playback,
             next: advancePlayback,
@@ -375,14 +386,18 @@ export default function App() {
           deleteAllBlocks={() => deleteFromProject("delete_all_blocks")}
           deleteRecording={(versionId) => deleteFromProject("delete_recording", { versionId })}
           deleteRecordingHistory={() => deleteFromProject("delete_recording_history")}
-          exportAudio={(versionIds) => run(() => invoke<string | null>("export_audio", { versionIds }))}
+          exportAudio={(versionIds) => run(async () => {
+            await saveStudio();
+            return invoke<string | null>("export_audio", { versionIds });
+          })}
           refresh={() => void poll()}
           generate={(blockIds, cloneSettings) => void run(async () => {
             const revision = await saveStudio();
             if (revision !== undefined) setProject(await invoke<Project>("generate_blocks", { blockIds, revision, cloneSettings }));
           })}
           retry={(id) => void run(async () => { setProject(await invoke<Project>("retry_generation", { id })); })}
-          abandon={(id) => void run(async () => { setProject(await invoke<Project>("abandon_generation", { id })); })}
+          abandon={(id) => id ? updateProgress("abandon_generation", { id }) : updateProgress("abandon_all_generations")}
+          clearFinished={() => updateProgress("clear_finished_generations")}
           chooseReference={() => run(() => invoke<[string, string] | null>("choose_studio_reference"))}
           discardReference={() => void run(() => invoke("discard_studio_reference"))}
           previewReference={(referenceId) => startPlayback({ kind: "reference", id: referenceId })}

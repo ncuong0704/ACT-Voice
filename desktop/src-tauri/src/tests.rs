@@ -51,14 +51,122 @@ fn body_contains(fragment: impl Into<Vec<u8>>) -> impl Match {
 }
 
 fn word_document(body: &str) -> tempfile::NamedTempFile {
+    word_document_with_styles(body, "")
+}
+
+fn word_document_with_styles(body: &str, styles: &str) -> tempfile::NamedTempFile {
     let mut file = tempfile::Builder::new().suffix(".docx").tempfile().unwrap();
     let mut archive = zip::ZipWriter::new(file.as_file_mut());
     let options = zip::write::SimpleFileOptions::default()
         .compression_method(zip::CompressionMethod::Deflated);
     archive.start_file("word/document.xml", options).unwrap();
     write!(archive, r#"<x:document xmlns:x="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><x:body>{body}</x:body></x:document>"#).unwrap();
+    if !styles.is_empty() {
+        archive.start_file("word/styles.xml", options).unwrap();
+        write!(archive, r#"<x:styles xmlns:x="http://schemas.openxmlformats.org/wordprocessingml/2006/main">{styles}</x:styles>"#).unwrap();
+    }
     archive.finish().unwrap();
     file
+}
+
+#[test]
+fn word_import_marks_direct_and_inherited_bold_without_nesting_speech_tags() {
+    let file = word_document_with_styles(
+        r#"<x:p><x:r><x:rPr><x:b/></x:rPr><x:t>Chữ </x:t></x:r>
+           <x:r><x:rPr><x:rStyle x:val="Strong"/></x:rPr><x:t>đậm</x:t></x:r>
+           <x:r><x:t> thường.</x:t></x:r></x:p>
+           <x:p><x:r><x:rPr><x:b/></x:rPr><x:t>[slow]Chậm[/slow]</x:t><x:br/><x:t>Mới</x:t></x:r></x:p>"#,
+        r#"<x:style x:type="character" x:styleId="Base"><x:rPr><x:b/></x:rPr></x:style>
+           <x:style x:type="character" x:styleId="Strong"><x:basedOn x:val="Base"/></x:style>"#,
+    );
+    assert_eq!(
+        crate::word::read(file.path()).unwrap(),
+        [
+            "[emphasis]Chữ đậm[/emphasis] thường.",
+            "[slow]Chậm[/slow]",
+            "[emphasis]Mới[/emphasis]",
+        ]
+    );
+}
+
+#[test]
+fn edited_recording_export_matches_preview_and_keeps_original() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::create(directory.path(), "Edit audio").unwrap();
+    let source = directory.path().join("reference.wav");
+    fs::write(&source, wav(1)).unwrap();
+    store.set_reference(&source, "Reference").unwrap();
+    store.save_text("Text").unwrap();
+    let id = store.enqueue("https://example.com", None).unwrap();
+    let mut tone = Cursor::new(Vec::new());
+    let mut writer = hound::WavWriter::new(
+        &mut tone,
+        hound::WavSpec {
+            channels: 1,
+            sample_rate: 24_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        },
+    )
+    .unwrap();
+    for n in 0..24_000 {
+        let phase = n as f64 * std::f64::consts::TAU / 120.0;
+        writer
+            .write_sample((phase.sin() * 10_000.0) as i16)
+            .unwrap();
+    }
+    writer.finalize().unwrap();
+    store.save_result(&id, tone.get_ref()).unwrap();
+    let edit = crate::audio::AudioEdit {
+        start_ms: 100,
+        end_ms: Some(900),
+        speed: 2.0,
+        semitones: 12,
+    };
+    let mut studio = store.project().unwrap().studio;
+    studio.audio_edits.insert(id.clone(), edit);
+    store.save_studio(&studio).unwrap();
+
+    let path = store.version_file(&id).unwrap();
+    let preview = crate::audio::render(&path, edit).unwrap();
+    let check_tone = |bytes: &[u8], frames, expected_cycles: usize| {
+        let mut reader = hound::WavReader::new(Cursor::new(bytes)).unwrap();
+        assert_eq!(reader.duration(), frames);
+        let samples = reader
+            .samples::<i16>()
+            .collect::<hound::Result<Vec<_>>>()
+            .unwrap();
+        let cycles = samples
+            .windows(2)
+            .filter(|frame| frame[0] <= 0 && frame[1] > 0)
+            .count();
+        assert!(
+            (expected_cycles - 5..=expected_cycles + 5).contains(&cycles),
+            "{cycles} cycles"
+        );
+    };
+    check_tone(&preview, 9_600, 160);
+    check_tone(
+        &crate::audio::render(
+            &path,
+            crate::audio::AudioEdit {
+                semitones: 0,
+                ..edit
+            },
+        )
+        .unwrap(),
+        9_600,
+        80,
+    );
+    check_tone(
+        &crate::audio::render(&path, crate::audio::AudioEdit { speed: 1.0, ..edit }).unwrap(),
+        19_200,
+        320,
+    );
+    let exported = directory.path().join("export.wav");
+    store.export_audio(&[id.clone()], &exported).unwrap();
+    assert_eq!(fs::read(exported).unwrap(), preview);
+    assert_eq!(store.play_version(&id).unwrap(), tone.into_inner());
 }
 
 #[test]
@@ -544,7 +652,7 @@ fn a_locally_abandoned_job_cannot_publish_a_late_result() {
     store.set_reference(&source, "Lời thoại mẫu").unwrap();
     store.save_text("Đoạn cần đọc").unwrap();
     let id = store.enqueue("https://example.com", None).unwrap();
-    store.abandon_job(&id).unwrap();
+    store.abandon_jobs(Some(&id)).unwrap();
     store.save_result(&id, &wav(1)).unwrap();
 
     let project = store.project().unwrap();
@@ -565,6 +673,40 @@ fn a_locally_abandoned_job_cannot_publish_a_late_result() {
         .jobs
         .iter()
         .all(|job| job.id != id));
+}
+
+#[test]
+fn clearing_finished_jobs_keeps_active_jobs_and_bulk_stop_keeps_recordings() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::create(directory.path(), "Queue actions").unwrap();
+    let source = directory.path().join("reference.wav");
+    fs::write(&source, wav(1)).unwrap();
+    store.set_reference(&source, "Reference").unwrap();
+    store.save_text("Text").unwrap();
+    let endpoint = "https://example.com";
+    let recorded = store.enqueue(endpoint, None).unwrap();
+    store.save_result(&recorded, &wav(1)).unwrap();
+    let failed = store.enqueue(endpoint, None).unwrap();
+    store
+        .update_job(&failed, "failed", None, Some("Failed"))
+        .unwrap();
+    let running = store.enqueue(endpoint, None).unwrap();
+    store.update_job(&running, "running", None, None).unwrap();
+
+    store.clear_finished_jobs().unwrap();
+    assert!(store.job_is_active(&running).unwrap());
+    assert!(store.retry_job(&failed, endpoint, None).is_err());
+    let pending = store.enqueue(endpoint, None).unwrap();
+    store.abandon_jobs(None).unwrap();
+    assert!(store.pending_jobs().unwrap().is_empty());
+    store.save_result(&pending, &wav(1)).unwrap();
+    store.clear_finished_jobs().unwrap();
+
+    let reopened = Store::open(store.root().to_path_buf()).unwrap();
+    let project = reopened.project().unwrap();
+    assert_eq!(project.jobs.len(), 1);
+    assert_eq!(project.jobs[0].id, recorded);
+    assert_eq!(reopened.play_version(&recorded).unwrap(), wav(1));
 }
 
 #[test]

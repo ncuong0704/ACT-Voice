@@ -48,7 +48,12 @@ impl StagedReference {
             .unwrap_or_default()
             .to_ascii_lowercase();
         let audio = if extension != "wav" && REFERENCE_FORMATS.contains(&extension.as_str()) {
-            decode_reference(audio, &extension, MAX_REFERENCE_SECONDS, MAX_REFERENCE_BYTES)?
+            decode_reference(
+                audio,
+                &extension,
+                MAX_REFERENCE_SECONDS,
+                MAX_REFERENCE_BYTES,
+            )?
         } else {
             audio
         };
@@ -255,7 +260,7 @@ impl Store {
             .prepare(
                 "SELECT jobs.id, status, error, created_at, COALESCE(studio_jobs.block_id, ?1), studio_jobs.voice_name
                  FROM jobs LEFT JOIN studio_jobs ON studio_jobs.id = jobs.id
-                 WHERE jobs.status <> 'retried' ORDER BY jobs.rowid DESC",
+                 WHERE jobs.status NOT IN ('retried', 'dismissed') ORDER BY jobs.rowid DESC",
             )?
             .query_map([LEGACY_BLOCK], |row| {
                 Ok(Job {
@@ -415,7 +420,6 @@ impl Store {
         }
         let mut connection = self.connection()?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        studio.save(&transaction)?;
         if ids.contains(LEGACY_BLOCK) {
             transaction.execute("UPDATE project SET text = '' WHERE id = 1", [])?;
         }
@@ -428,6 +432,10 @@ impl Store {
                 row.get::<_, String>(0)
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
+        for job_id in &jobs {
+            studio.audio_edits.remove(job_id);
+        }
+        studio.save(&transaction)?;
         for job_id in jobs {
             mark_recording_deleted(&transaction, &job_id)?;
         }
@@ -455,6 +463,7 @@ impl Store {
         if ids.is_empty() {
             return Err("Bản thu không còn trong dự án.".into());
         }
+        studio.audio_edits.retain(|id, _| !ids.contains(id));
         for block in &mut studio.blocks {
             if block
                 .active_version_id
@@ -788,15 +797,31 @@ impl Store {
         Ok(())
     }
 
-    pub fn abandon_job(&self, id: &str) -> Result<()> {
+    pub fn abandon_jobs(&self, id: Option<&str>) -> Result<()> {
         let changed = self.connection()?.execute(
             "UPDATE jobs SET status = 'cancelled', error = 'Đã dừng theo dõi trên máy này.'
-             WHERE id = ? AND status IN ('pending', 'queued', 'running')",
+             WHERE (?1 IS NULL OR id = ?1) AND status IN ('pending', 'queued', 'running')",
             [id],
         )?;
-        if changed == 0 {
+        if changed == 0 && id.is_some() {
             return Err("Yêu cầu đã kết thúc hoặc không còn trong dự án.".into());
         }
+        Ok(())
+    }
+
+    pub fn job_is_active(&self, id: &str) -> Result<bool> {
+        Ok(self.connection()?.query_row(
+            "SELECT EXISTS(SELECT 1 FROM jobs WHERE id = ? AND status IN ('pending', 'queued', 'running'))",
+            [id],
+            |row| row.get(0),
+        )?)
+    }
+
+    pub fn clear_finished_jobs(&self) -> Result<()> {
+        self.connection()?.execute(
+            "UPDATE jobs SET status = 'dismissed', error = NULL WHERE status IN ('failed', 'cancelled')",
+            [],
+        )?;
         Ok(())
     }
 
@@ -865,7 +890,12 @@ impl Store {
         if ids.is_empty() {
             return Err("Chưa có bản thu để xuất.".into());
         }
-        crate::audio::export_wav(destination, ids.iter().map(|id| self.version_file(id)))
+        let studio = Studio::load(&self.connection()?)?;
+        crate::audio::export_wav(
+            destination,
+            ids.iter()
+                .map(|id| Ok((self.version_file(id)?, studio.audio_edits.get(id).copied()))),
+        )
     }
 
     pub fn version_file(&self, id: &str) -> Result<PathBuf> {

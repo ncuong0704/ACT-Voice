@@ -27,7 +27,10 @@ export type StudioVersion = {
   fileName?: string;
 };
 
-export type Studio = { revision: number; voices: Voice[]; defaultVoiceId: string | null; blocks: Block[]; timeline?: unknown };
+export type AudioEdit = { startMs: number; endMs: number | null; speed: number; semitones: number };
+
+export type Studio = { revision: number; voices: Voice[]; defaultVoiceId: string | null; blocks: Block[]; timeline?: unknown;
+  audioEdits?: Record<string, AudioEdit> };
 
 export function speaker(studio: Studio, block: Block) {
   return studio.voices.find(({ id }) => id === (block.voiceId ?? studio.defaultVoiceId));
