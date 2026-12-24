@@ -105,7 +105,8 @@ class Jobs:
         if options is not None:
             inputs.append(options)
         request_hash = hashlib.sha256(json.dumps(inputs, ensure_ascii=False).encode("utf-8"))
-        request_hash.update(reference)
+        if reference is not None:
+            request_hash.update(reference)
         with self.transaction() as db:
             self.expire(db)
             row = db.execute("SELECT * FROM jobs WHERE request_id = ?", (request_id,)).fetchone()
@@ -126,7 +127,8 @@ class Jobs:
             job_id = str(uuid4())
             path = self.path(job_id, "reference")
             try:
-                path.write_bytes(reference)
+                if reference is not None:
+                    path.write_bytes(reference)
                 db.execute("""
                     INSERT INTO jobs (id, request_id, request_hash, status, text, ref_text, clone_options)
                     VALUES (?, ?, ?, 'queued', ?, ?, ?)
@@ -204,7 +206,9 @@ class Jobs:
         result = self.path(job_id, "result")
         try:
             kwargs = {"options": json.loads(row["clone_options"])} if row["clone_options"] else {}
-            generate(row["text"], row["ref_text"], self.path(job_id, "reference"), pending, **kwargs)
+            # Queued clone jobs always have a transcript. Design jobs need no reference file.
+            reference = self.path(job_id, "reference") if row["ref_text"] is not None else None
+            generate(row["text"], row["ref_text"], reference, pending, **kwargs)
             pending.replace(result)
         except Exception as exc:
             logger.warning("Generation failed for %s (%s)", job_id, type(exc).__name__)

@@ -86,7 +86,7 @@ def test_all_endpoints_require_bearer_authentication(tmp_path, method, path):
 
 def test_authenticated_job_returns_the_generated_wav(tmp_path):
     with client_for(tmp_path) as client:
-        assert client.get("/health", headers=AUTH).json() == {"status": "ok", "clone_options": True, "speech_tags": True}
+        assert client.get("/health", headers=AUTH).json() == {"status": "ok", "clone_options": True, "speech_tags": True, "voice_design": True}
         accepted = submit(client)
         assert accepted.status_code == 202, accepted.text
         assert accepted.json()["status"] == "queued"
@@ -174,10 +174,67 @@ def test_openapi_describes_the_authenticated_upload_and_download(tmp_path):
         assert schema["security"] == [{"BearerAuth": []}]
         assert schema["components"]["securitySchemes"]["BearerAuth"]["scheme"] == "bearer"
         upload = schema["paths"]["/v1/generations"]["post"]["requestBody"]["content"]["multipart/form-data"]
-        assert set(upload["schema"]["required"]) == {"text", "ref_text", "client_request_id", "voice_reference"}
+        assert set(upload["schema"]["required"]) == {"text", "client_request_id"}
+        clone, design = upload["schema"]["oneOf"]
+        assert set(clone["required"]) == {"ref_text", "voice_reference"}
+        assert set(design["required"]) == {"voice", "generation_settings"}
         assert upload["schema"]["properties"]["voice_reference"]["format"] == "binary"
         responses = schema["paths"]["/v1/jobs/{job_id}/result"]["get"]["responses"]
         assert "audio/wav" in responses["200"]["content"]
+
+
+def submit_design(client, request_id=None, **fields):
+    data = {"text": TEXT, "client_request_id": str(request_id or uuid4()),
+            "generation_settings": '{"instruct":"female, low pitch","language":"vi"}'}
+    return client.post("/v1/generations", headers=AUTH, data={**data, **fields},
+                       files={"voice": (None, "design")})
+
+
+def test_design_and_clone_share_queue_and_replay(tmp_path):
+    started = Event()
+    release = Event()
+
+    def backend(text, ref_text, reference, result, *, options=None):
+        if reference is None:
+            assert ref_text is None and options == {"instruct": "female, low pitch", "language": "vi"}
+            assert not list(tmp_path.rglob("*.reference.wav"))
+            started.set()
+            assert release.wait(3)
+            result.write_bytes(GENERATED)
+        else:
+            generate(text, ref_text, reference, result)
+
+    with client_for(tmp_path, backend=backend) as client:
+        request_id = uuid4()
+        design = submit_design(client, request_id)
+        assert design.status_code == 202, design.text
+        assert started.wait(2)
+        try:
+            clone = submit(client)
+            assert clone.status_code == 202 and clone.json()["status"] == "queued"
+            assert submit_design(client, request_id).json()["job_id"] == design.json()["job_id"]
+            assert_error(submit(client, request_id), 409, "idempotency_conflict")
+        finally:
+            release.set()
+        for job in (design, clone):
+            job_id = job.json()["job_id"]
+            wait_status(client, job_id, "succeeded")
+            assert client.get(f"/v1/jobs/{job_id}/result", headers=AUTH).content == GENERATED
+    with client_for(tmp_path, backend=backend) as client:
+        response = submit_design(client, request_id)
+        assert response.json()["job_id"] == design.json()["job_id"]
+        assert response.json()["status"] == "succeeded"
+
+
+@pytest.mark.parametrize("fields,code", [
+    ({"generation_settings": "{}"}, "invalid_generation_settings"),
+    ({"generation_settings": '{"instruct":"male, female"}'}, "invalid_generation_settings"),
+    ({"ref_text": TRANSCRIPT}, "invalid_form"),
+    ({"text": "Chào [pause] bạn"}, "invalid_speech_tags"),
+])
+def test_invalid_design_is_rejected_before_generation(tmp_path, fields, code):
+    with client_for(tmp_path) as client:
+        assert_error(submit_design(client, **fields), 422, code)
 
 
 def test_clone_options_are_validated_and_preserved_in_the_generation_job(tmp_path):

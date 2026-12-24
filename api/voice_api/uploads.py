@@ -19,6 +19,7 @@ MAX_REQUEST_BYTES = MAX_REFERENCE_BYTES + 32 * 1024
 TEXT_FIELDS = {b"text": 2_000, b"ref_text": 1_000, b"client_request_id": 36}
 REFERENCE_FIELD = b"voice_reference"
 SETTINGS_FIELD = b"generation_settings"
+VOICE_FIELD = b"voice"
 
 
 def invalid_form():
@@ -73,10 +74,13 @@ async def generation_input(request: Request):
                     raise ValueError
                 options = CloneSettings.model_validate_json(field.value).model_dump(exclude_none=True)
             except (ValidationError, ValueError):
-                raise ApiError(422, "invalid_generation_settings", "Provide valid Voice Clone settings.") from None
+                raise ApiError(422, "invalid_generation_settings", "Provide valid OmniVoice generation settings.") from None
             if "duration" in options:
                 options.pop("speed", None)
             fields[name] = options
+            return
+        if name == VOICE_FIELD and name not in fields and field.value in (b"clone", b"design"):
+            fields[name] = field.value
             return
         if name not in TEXT_FIELDS or name in fields:
             raise invalid_form()
@@ -110,13 +114,23 @@ async def generation_input(request: Request):
     except FormParserError:
         raise invalid_form() from None
 
-    if not complete or fields.keys() - {SETTINGS_FIELD} != TEXT_FIELDS.keys() or reference is None:
+    design = fields.get(VOICE_FIELD) == b"design"
+    required = TEXT_FIELDS.keys() - {b"ref_text"} if design else TEXT_FIELDS.keys()
+    if not complete or fields.keys() - {SETTINGS_FIELD, VOICE_FIELD} != required or (reference is None) != design:
+        if design:
+            raise ApiError(422, "invalid_form", "Voice Design requires text and client_request_id without a reference WAV or transcript.")
         raise invalid_form()
     try:
         request_id = str(UUID(fields[b"client_request_id"]))
     except ValueError:
         raise ApiError(422, "invalid_client_request_id", "Provide a UUID as client_request_id.") from None
-    validate_reference(reference)
     options = fields.get(SETTINGS_FIELD)
-    parse_controls(fields[b"text"], fixed_duration=bool(options and options.get("duration")))
-    return request_id, fields[b"text"], fields[b"ref_text"], reference, options
+    segments = parse_controls(fields[b"text"], fixed_duration=bool(options and options.get("duration")))
+    if design:
+        if not options or not options.get("instruct"):
+            raise ApiError(422, "invalid_generation_settings", "Provide supported voice attributes in generation_settings.instruct.")
+        if segments and (len(segments) != 1 or isinstance(segments[0], int) or segments[0].pace != 1):
+            raise ApiError(422, "invalid_speech_tags", "Voice Design does not support pause, speed or emphasis tags. Set speed in generation_settings.")
+    else:
+        validate_reference(reference)
+    return request_id, fields[b"text"], fields.get(b"ref_text"), reference, options

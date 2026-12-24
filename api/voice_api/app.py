@@ -143,7 +143,7 @@ def create_app(*, token=None, data_dir=None, load_adapter=load_omnivoice, queue_
     @app.get("/health", response_model=Health)
     async def health():
         require_worker()
-        return {"status": "ok", "clone_options": True, "speech_tags": True}
+        return {"status": "ok", "clone_options": True, "speech_tags": True, "voice_design": True}
 
     @app.post(
         "/v1/generations", status_code=202, response_model=JobAccepted, openapi_extra=GENERATION_REQUEST,

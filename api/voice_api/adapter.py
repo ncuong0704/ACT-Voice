@@ -37,7 +37,9 @@ def load_omnivoice():
                 raise RuntimeError("OmniVoice returned invalid audio.")
             return audio
 
-        if single:
+        if reference is None:
+            audio = speak(segments[0].text if segments else text, **prompt)
+        elif single:
             audio = speak(segments[0].text if segments else text, ref_text=ref_text, ref_audio=str(reference), **prompt)
         else:
             voice = model.create_voice_clone_prompt(ref_audio=str(reference), ref_text=ref_text,

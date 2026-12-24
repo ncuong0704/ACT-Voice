@@ -10,6 +10,7 @@ class Health(BaseModel):
     status: Literal["ok"]
     clone_options: bool
     speech_tags: bool
+    voice_design: bool
 
 
 class ErrorDetails(BaseModel):
@@ -38,12 +39,21 @@ GENERATION_REQUEST = {
             "multipart/form-data": {
                 "schema": {
                     "type": "object",
-                    "required": ["text", "ref_text", "client_request_id", "voice_reference"],
+                    "required": ["text", "client_request_id"],
+                    "oneOf": [
+                        {"properties": {"voice": {"const": "clone"}}, "required": ["ref_text", "voice_reference"]},
+                        {"properties": {"voice": {"const": "design"}}, "required": ["voice", "generation_settings"],
+                         "not": {"anyOf": [{"required": ["ref_text"]}, {"required": ["voice_reference"]}]}},
+                    ],
                     "properties": {
                         "text": {"type": "string", "minLength": 1, "maxLength": TEXT_FIELDS[b"text"]},
                         "ref_text": {"type": "string", "minLength": 1, "maxLength": TEXT_FIELDS[b"ref_text"]},
                         "client_request_id": {"type": "string", "format": "uuid"},
-                        "generation_settings": {"type": "string", "description": "Optional JSON object containing Voice Clone settings."},
+                        "voice": {"type": "string", "enum": ["clone", "design"], "default": "clone"},
+                        "generation_settings": {
+                            "type": "string",
+                            "description": "JSON options. Voice Design requires instruct with compatible voice attributes.",
+                        },
                         "voice_reference": {
                             "type": "string", "format": "binary",
                             "description": "Integer PCM WAV up to 5 MiB and 15 seconds.",
